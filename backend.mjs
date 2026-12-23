@@ -1,5 +1,5 @@
 // Voice backend for the T3 Voice app. Speaks JSON lines with the Swift front end:
-//   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v}
+//   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v} {t:'voice',v:'f1'|'m1'}
 //   stdout: {t:'ready'|'state'|'target'|'user'|'agent'|'play'|'stopPlay'|'error'|'ended', ...}
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,11 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { createVad, createSegmenter } from './vad.mjs';
-import { synthesize } from './edge-tts.mjs';
+import { VOICES, speak, warmUp, coolDown } from './tts.mjs';
 import { splitSentences, toSpeakable } from './text.mjs';
 
 const STT = 'http://localhost:8178';
-const VOICE = process.env.T3V_VOICE || 'uz-UZ-SardorNeural';
 const FIXED_THREAD = process.env.T3V_THREAD;                 // tests only: thread id, or a file holding it, instead of the open chat
 const IDLE_END_MS = Number(process.env.T3V_IDLE_MS || 180000); // close the mic if nobody talks
 const MAX_SPOKEN = 700;                                      // characters read aloud per agent message
@@ -79,6 +78,7 @@ async function ensureStt() {
 }
 
 // ---------- speaking: one queue shared by all replies ----------
+let voice = VOICES.includes(process.env.T3V_VOICE) ? process.env.T3V_VOICE : 'm1';
 let queue = [], speaking = false, playSeq = 0, playing = null, abort = new AbortController();
 function say(text) {
   let s = toSpeakable(text).trim();
@@ -87,7 +87,7 @@ function say(text) {
   pump();
 }
 function prefetch() {
-  for (const it of queue.slice(0, 2)) if (!it.audio) { it.audio = synthesize(it.text, { voice: VOICE, signal: abort.signal }); it.audio.catch(() => {}); }
+  for (const it of queue.slice(0, 2)) if (!it.audio) { it.audio = speak(it.text, { voice, dir: TMP, signal: abort.signal }); it.audio.catch(() => {}); }
 }
 async function pump() {
   if (speaking) return;
@@ -96,12 +96,11 @@ async function pump() {
     prefetch();
     const it = queue[0]; const mine = abort;
     try {
-      const { audio } = await it.audio;
+      const file = await it.audio;
       while (hearing && !mine.signal.aborted) await sleep(100);   // never talk over the user
       if (mine.signal.aborted) continue;
       queue.shift(); prefetch();
-      const id = ++playSeq, file = path.join(TMP, `${id}.mp3`);
-      fs.writeFileSync(file, audio); pushState();
+      const id = ++playSeq; pushState();
       await new Promise(done => { playing = { id, done }; send({ t: 'play', id, file, text: it.text }); setTimeout(done, 60000).unref(); });
       playing = null; fs.rmSync(file, { force: true });
     } catch (e) {
@@ -110,6 +109,10 @@ async function pump() {
     }
   }
   speaking = false; lastPlayEnd = lastActivity = Date.now(); pushState();
+}
+function setVoice(v) {
+  if (!VOICES.includes(v) || v === voice) return;
+  voice = v; for (const it of queue) it.audio = null; if (on) prefetch();   // sentences not started yet use the new voice
 }
 function hush() {
   queue = []; abort.abort(); abort = new AbortController();
@@ -196,11 +199,11 @@ function onAudio(buf) {
 async function start() {
   if (on) return;
   if (!(await ensureStt())) { fail('Nutqni tanish serveri ishlamayapti (localhost:8178)'); send({ t: 'ended', reason: 'stt' }); return; }
-  session++; on = true; lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState();
+  session++; on = true; warmUp(); lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState();
 }
 function stop(reason) {
   if (!on) return;
-  on = false; session++; hush(); hearing = false; pushState(); send({ t: 'ended', reason });
+  on = false; session++; hush(); coolDown(); hearing = false; pushState(); send({ t: 'ended', reason });
 }
 setInterval(() => {
   refreshTarget();
@@ -217,7 +220,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (m.t === 'drop') { if (on) { newSegmenter(); pushState(); } }
   else if (m.t === 'played') { if (playing?.id === m.id) playing.done(); }
   else if (m.t === 'echoSafe') echoSafe = m.v;
+  else if (m.t === 'voice') setVoice(m.v);
 }).on('close', () => process.exit(0));
+process.on('exit', () => coolDown());
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.on('SIGTERM', () => process.exit(0));
 refreshTarget(); send({ t: 'ready' });

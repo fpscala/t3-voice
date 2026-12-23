@@ -163,6 +163,9 @@ final class Model: ObservableObject {
     @Published var level: Float = 0
     @Published var ready = false
     @Published private(set) var muted = false
+    @Published var voice = UserDefaults.standard.string(forKey: "voice") ?? "m1" {      // f1 = woman, m1 = man
+        didSet { UserDefaults.standard.set(voice, forKey: "voice"); tell(["t": "voice", "v": voice]) }
+    }
     private var feed = ProcessInfo.processInfo.environment["T3V_FEED"].map { (try? Data(contentsOf: URL(fileURLWithPath: $0))) ?? Data() }  // tests: raw s16le 16 kHz instead of the microphone
     private let muteLock = NSLock()
     private var silent = false
@@ -222,7 +225,7 @@ final class Model: ObservableObject {
             if t != "target" || !active { note(String(decoding: line, as: UTF8.self)) }
             let text = m["text"] as? String ?? ""
             switch t {
-            case "ready": ready = true; problem = ""; if CommandLine.arguments.contains("--start") { start() }
+            case "ready": ready = true; problem = ""; tell(["t": "voice", "v": voice]); if CommandLine.arguments.contains("--start") { start() }
             case "state": state = m["s"] as? String ?? state
             case "target": chat = m["title"] as? String
             case "user": said = text; reply = ""; problem = ""
@@ -292,6 +295,7 @@ struct Panel: View {
             if m.needsMicSettings {
                 Button("Mikrofon ruxsatini ochish") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!) }
             }
+            Picker("Ovoz", selection: $m.voice) { Text("Ayol").tag("f1"); Text("Erkak").tag("m1") }.pickerStyle(.segmented)
             HStack {
                 Button(action: m.toggle) {
                     Label(m.active ? "Suhbatni tugatish" : "Ovozli suhbatni boshlash", systemImage: m.active ? "stop.fill" : "mic.fill").frame(maxWidth: .infinity)
