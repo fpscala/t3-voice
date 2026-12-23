@@ -6,3 +6,4 @@ app/build/
 __pycache__/
 stt-server/target/
 stt-server/tinyasr/
+stt-model/

@@ -34,3 +34,9 @@ Licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
 Speech recognition library and Uzbek model (downloaded by stt-setup.sh, not included here):
 tinyasr, https://github.com/dkaraush/tinyasr
 Licensed under GPL-3.0-or-later. stt-server/ links to it and is under the same license, see stt-server/LICENSE.
+
+---
+
+Optional speech recognition model (downloaded by whisper-setup.sh, converted locally to MLX half precision, not included here):
+whisper-turbo-uzbek-cs by OrifjonKenjayev, https://huggingface.co/OrifjonKenjayev/whisper-turbo-uzbek-cs
+Licensed under the Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0

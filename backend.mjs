@@ -9,6 +9,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createVad, createSegmenter } from './vad.mjs';
 import { VOICES, speak, warmUp, coolDown } from './tts.mjs';
+import { hasWhisper, whisper, warmUpStt, coolDownStt } from './stt.mjs';
 import { fixTerms, splitSentences, toSpeakable } from './text.mjs';
 
 const STT = 'http://localhost:8178';
@@ -62,8 +63,11 @@ function wav16(f32) {
   return b;
 }
 async function transcribe(f32) {
+  const wav = wav16(f32);
+  if (hasWhisper) try { return fixTerms(await whisper(wav.subarray(44))); }
+  catch (e) { console.error(`whisper: ${e.message}, tinyasr ishlatildi`); }
   const fd = new FormData();
-  fd.append('file', new Blob([wav16(f32)], { type: 'audio/wav' }), 'speech.wav');
+  fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
   fd.append('model', 'tinyasr-uz'); fd.append('language', 'uz-Latn'); fd.append('response_format', 'json');
   const r = await fetch(`${STT}/v1/audio/transcriptions`, { method: 'POST', body: fd, signal: AbortSignal.timeout(30000) });
   if (!r.ok) throw new Error(`STT HTTP ${r.status}`);
@@ -205,12 +209,12 @@ function onAudio(buf) {
 // ---------- session ----------
 async function start() {
   if (on) return;
-  if (!(await ensureStt())) { fail('Nutqni tanish serveri ishlamayapti (localhost:8178)'); send({ t: 'ended', reason: 'stt' }); return; }
-  session++; on = true; warmUp(); lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState();
+  if (!(await ensureStt()) && !hasWhisper) { fail('Nutqni tanish serveri ishlamayapti (localhost:8178)'); send({ t: 'ended', reason: 'stt' }); return; }
+  session++; on = true; warmUp(); warmUpStt(); lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState();
 }
 function stop(reason) {
   if (!on) return;
-  on = false; session++; hush(); coolDown(); hearing = false; pushState(); send({ t: 'ended', reason });
+  on = false; session++; hush(); coolDown(); coolDownStt(); hearing = false; pushState(); send({ t: 'ended', reason });
 }
 setInterval(() => {
   refreshTarget();
@@ -230,7 +234,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (m.t === 'echoSafe') echoSafe = m.v;
   else if (m.t === 'voice') setVoice(m.v);
 }).on('close', () => process.exit(0));
-process.on('exit', () => coolDown());
+process.on('exit', () => { coolDown(); coolDownStt(); });
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.on('SIGTERM', () => process.exit(0));
 refreshTarget(); send({ t: 'ready' });
