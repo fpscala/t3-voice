@@ -15,17 +15,19 @@ Mac ilovasi: T3 Code'da ochiq turgan chat bilan ovozda gaplashish.
 ## Kerakli narsalar
 
 - macOS, Xcode Command Line Tools (`swiftc`), Node (`.ts` importini qo'llaydigan versiya), `t3` CLI, `ffmpeg` (faqat sinov uchun).
-- `localhost:8178` da OpenAI uslubidagi STT server (`/v1/audio/transcriptions`, model `tinyasr-uz`): [tinyasr](https://github.com/dkaraush/tinyasr). Bu repoga kirmaydi.
+- [Rust](https://rustup.rs) (`cargo`): nutqni tanish serveri uchun. `./stt-setup.sh` tinyasr kutubxonasi va o'zbekcha modelni yuklab oladi (35 MB atrofida), `stt-server/` ni yig'adi va `localhost:8178` da doimiy xizmat qilib ishga tushiradi (bir marta). Xizmatsiz, faqat yig'ish: `./stt-setup.sh --no-service`.
+- Server faqat shu kompyuterdan so'rov qabul qiladi. Tanilgan matn `~/Library/Logs/tinyasr-stt.log` ga yoziladi.
 - [uv](https://docs.astral.sh/uv/): o'zbekcha ovoz uchun. `./tts-setup.sh` `.venv` yaratadi va modelni yuklab oladi (bir marta).
-- `npm install`, `./tts-setup.sh`, keyin `app/build.sh`. Ilova shu papkadagi `backend.mjs` ni ishlatadi, papkani ko'chirsangiz qayta yig'ing.
+- `npm install`, `./stt-setup.sh`, `./tts-setup.sh`, keyin `app/build.sh`. Ilova shu papkadagi `backend.mjs` ni ishlatadi, papkani ko'chirsangiz qayta yig'ing.
 
 ## Uchinchi tomon
 
 - `gec.ts`: pingdotgg/t3code PR #54080 dan (MIT).
 - `models/silero_vad.onnx`: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
+- Nutqni tanish: [tinyasr](https://github.com/dkaraush/tinyasr) (GPL-3.0-or-later). Kutubxona va model o'rnatishda yuklanadi, repoga kirmaydi.
 - Ovoz: [Gapiring v2](https://huggingface.co/islomov/gapi-uz-gapiring-v2), muallifi islomov (CC BY 4.0). Kompyuterning o'zida ishlaydi, model repoga kirmaydi.
 - `.venv` bo'lmasa, zaxira sifatida Microsoft Edge Read Aloud ishlatiladi: unda javob matni Microsoft serveriga yuboriladi.
 
 ## Litsenziya
 
-Bepul va ochiq: MIT (`LICENSE`). Uchinchi tomon yozuvlari: `THIRD_PARTY_NOTICES`.
+Bepul va ochiq: MIT (`LICENSE`), faqat `stt-server/` papkasi GPL-3.0-or-later (`stt-server/LICENSE`), chunki u tinyasr kutubxonasiga ulanadi. Server alohida dastur, ilova unga HTTP orqali murojaat qiladi. Uchinchi tomon yozuvlari: `THIRD_PARTY_NOTICES`.

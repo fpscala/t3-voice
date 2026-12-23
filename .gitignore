@@ -4,3 +4,5 @@ app/build/
 .DS_Store
 .venv/
 __pycache__/
+stt-server/target/
+stt-server/tinyasr/

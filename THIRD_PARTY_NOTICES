@@ -28,3 +28,9 @@ SOFTWARE.
 Voice model (downloaded by tts-setup.sh, not included here, used unmodified):
 Gapiring v2 by islomov, https://huggingface.co/islomov/gapi-uz-gapiring-v2
 Licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+
+---
+
+Speech recognition library and Uzbek model (downloaded by stt-setup.sh, not included here):
+tinyasr, https://github.com/dkaraush/tinyasr
+Licensed under GPL-3.0-or-later. stt-server/ links to it and is under the same license, see stt-server/LICENSE.
