@@ -9,13 +9,13 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createVad, createSegmenter } from './vad.mjs';
 import { VOICES, speak, warmUp, coolDown } from './tts.mjs';
-import { splitSentences, toSpeakable } from './text.mjs';
+import { fixTerms, splitSentences, toSpeakable } from './text.mjs';
 
 const STT = 'http://localhost:8178';
 const FIXED_THREAD = process.env.T3V_THREAD;                 // tests only: thread id, or a file holding it, instead of the open chat
 const IDLE_END_MS = Number(process.env.T3V_IDLE_MS || 180000); // close the mic if nobody talks
 const MAX_SPOKEN = 700;                                      // characters read aloud per agent message
-const HINT = "\n\n[Ovozli suhbat: javobing ovozlanib o'qiladi. Qisqa, sodda o'zbekcha (lotin) javob ber; jadval, kod va fayl yo'llarini o'qima, kerak bo'lsa \"ekranda yozdim\" de. Matn nutqdan tanilgan, xato so'zlar bo'lishi mumkin.]";
+const HINT = "\n\n[Ovozli suhbat: javobing ovozlanib o'qiladi. Qisqa, sodda o'zbekcha (lotin) javob ber; jadval, kod va fayl yo'llarini o'qima, kerak bo'lsa \"ekranda yozdim\" de. Matn nutqdan tanilgan, xato so'zlar bo'lishi mumkin: inglizcha texnik atamalar ko'pincha o'zbekcha so'zga o'xshab yoziladi (masalan \"sammit kush\" = commit push), ma'nosiga qarab tikla; amal xavfli yoki noaniq bo'lsa, qayta so'ra.]";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 't3voice-'));
 const send = m => process.stdout.write(JSON.stringify(m) + '\n');
 const fail = text => send({ t: 'error', text });
@@ -67,7 +67,7 @@ async function transcribe(f32) {
   fd.append('model', 'tinyasr-uz'); fd.append('language', 'uz-Latn'); fd.append('response_format', 'json');
   const r = await fetch(`${STT}/v1/audio/transcriptions`, { method: 'POST', body: fd, signal: AbortSignal.timeout(30000) });
   if (!r.ok) throw new Error(`STT HTTP ${r.status}`);
-  return ((await r.json()).text || '').trim();
+  return fixTerms(((await r.json()).text || '').trim());
 }
 const sttUp = () => fetch(`${STT}/health`, { signal: AbortSignal.timeout(1500) }).then(r => r.ok, () => false);
 async function ensureStt() {

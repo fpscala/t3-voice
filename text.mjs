@@ -30,3 +30,14 @@ export function splitSentences(text, { min = 20, max = 400 } = {}) {
   }
   return out.filter(s => /[\p{L}\p{N}]/u.test(s));
 }
+
+// English terms the Uzbek model regularly mishears. Only spellings that are not Uzbek words: "pul" (money) must stay.
+const TERMS = [
+  [/(?<!\p{L})sammit kush(?!\p{L})/giu, 'commit push'],
+  [/(?<!\p{L})kommentus(?!\p{L})/giu, 'commit push'],
+  [/(?<!\p{L})kom+it(?=(?:ni|ga|da|dan|lar|la|lab)?(?!\p{L}))/giu, 'commit'],
+  [/(?<!\p{L})pul re[kq]v?uest/giu, 'pull request'],
+  [/(?<!\p{L})merji(?= qil)/giu, 'merge'],
+  [/(?<!\p{L})sho[ʻ'‘’]?r(?:tat|tkat)/giu, 'shortcut'],
+];
+export const fixTerms = t => TERMS.reduce((s, [re, to]) => s.replace(re, to), t);
