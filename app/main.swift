@@ -320,7 +320,7 @@ struct Panel: View {
                 }
                 if m.state == "speaking" { Button(action: m.interrupt) { Image(systemName: "speaker.slash.fill") }.controlSize(.large).help("Javobni to‘xtatish").accessibilityLabel("Javobni to‘xtatish") }
             }
-            Text("⌃⌥Space: boshlash, tugatish\n⌃⌥M: mikrofonni o‘chirish, yoqish\n⌃⌥P: to‘xtatib turish, davom ettirish").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("⌥S: boshlash, tugatish\n⌥M: mikrofonni o‘chirish, yoqish\n⌥P: to‘xtatib turish, davom ettirish").font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(14).frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
     }
@@ -353,9 +353,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
             let id = k.id
             DispatchQueue.main.async { (NSApp.delegate as? Delegate)?.hotkey(id) }; return noErr
         }, 1, &spec, nil, nil)
-        let st = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 1), GetApplicationEventTarget(), 0, &hot)
-        let sm = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 2), GetApplicationEventTarget(), 0, &hotMic)
-        let sp = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 3), GetApplicationEventTarget(), 0, &hotPause)
+        let st = RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(optionKey), EventHotKeyID(signature: 0x54335643, id: 1), GetApplicationEventTarget(), 0, &hot)
+        let sm = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(optionKey), EventHotKeyID(signature: 0x54335643, id: 2), GetApplicationEventTarget(), 0, &hotMic)
+        let sp = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(optionKey), EventHotKeyID(signature: 0x54335643, id: 3), GetApplicationEventTarget(), 0, &hotPause)
         note("app started, hotkey status \(st), mic \(sm), pause \(sp)")
     }
     func hotkey(_ id: UInt32) { panel.orderFrontRegardless(); id == 2 ? model.toggleMic() : id == 3 ? model.togglePause() : model.toggle() }
