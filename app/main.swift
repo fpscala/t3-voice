@@ -72,7 +72,23 @@ final class Audio {
 
     private func open() throws {
         headset = onHeadset()
-        let e = AVAudioEngine(), input = e.inputNode
+        let e = AVAudioEngine()
+        try listen(on: e)
+        player = AVAudioPlayerNode()
+        e.attach(player)
+        e.connect(player, to: e.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+        engine = e; touch()
+        e.prepare(); try e.start()
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [weak self] _ in
+            guard let self, self.wanted, let e = self.engine, !e.isRunning else { return }
+            note("audio device changed"); self.reopen()
+        }
+        onEcho?(useVoiceProcessing || headset)
+        note("audio open: echo cancellation \(useVoiceProcessing), headset \(headset)")
+    }
+
+    private func listen(on e: AVAudioEngine) throws {
+        let input = e.inputNode
         try input.setVoiceProcessingEnabled(useVoiceProcessing)
         if useVoiceProcessing, #available(macOS 14.0, *) {
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
@@ -104,17 +120,6 @@ final class Audio {
             }
             if out.frameLength > 0 { self.onChunk?(Data(bytes: out.int16ChannelData![0], count: Int(out.frameLength) * 2), peak) }
         }
-        player = AVAudioPlayerNode()
-        e.attach(player)
-        e.connect(player, to: e.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
-        engine = e; touch()
-        e.prepare(); try e.start()
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [weak self] _ in
-            guard let self, self.wanted, let e = self.engine, !e.isRunning else { return }
-            note("audio device changed"); self.reopen()
-        }
-        onEcho?(useVoiceProcessing || headset)
-        note("audio open: \(Int(hw.sampleRate)) Hz, \(hw.channelCount) ch, echo cancellation \(useVoiceProcessing), headset \(headset)")
     }
 
     private func close() {
@@ -170,6 +175,8 @@ final class Model: ObservableObject {
     private var feed = ProcessInfo.processInfo.environment["T3V_FEED"].map { (try? Data(contentsOf: URL(fileURLWithPath: $0))) ?? Data() }  // tests: raw s16le 16 kHz instead of the microphone
     private let muteLock = NSLock()
     private var silent = false
+    private var muteObserver: NSObjectProtocol?
+    private var headsetReady = false                    // the system reports AirPods mute presses to us
     private let audio = Audio()
     private var proc: Process?
     private var pipeIn: FileHandle?
@@ -246,8 +253,51 @@ final class Model: ObservableObject {
     private func setMicOff(_ v: Bool) { micOff = v; gate(); tell(["t": "mic", "v": !v]) }   // a sentence said before this is still sent
     func toggleMic() {
         guard active else { start(); return }
-        setMicOff(!micOff); NSSound(named: micOff ? "Bottle" : "Tink")?.play()
-        note("mic off \(micOff)")
+        let v = !micOff
+        NSSound(named: v ? "Bottle" : "Tink")?.play()
+        if !systemMute(v) { setMicOff(v); note("mic off \(v)") }      // otherwise headsetMute gets the change, same as an AirPods press
+    }
+    /// Mutes through the system, so a headset that reports mute presses (and the macOS mute indicator) stays in step.
+    private func listenToHeadset(_ on: Bool) {
+        guard #available(macOS 14, *) else { return }
+        if let o = muteObserver { NotificationCenter.default.removeObserver(o); muteObserver = nil }
+        do {
+            try AVAudioApplication.shared.setInputMuteStateChangeHandler(on ? { [weak self] v in self?.headsetMute(v) ?? false } : nil)
+            headsetReady = on
+        } catch { headsetReady = false; note("headset mute unavailable: \(error.localizedDescription)") }
+        // must come after AVAudioApplication.shared is first used, otherwise macOS does not notice the observer
+        if on { muteObserver = NotificationCenter.default.addObserver(forName: AVAudioApplication.inputMuteStateChangeNotification, object: nil, queue: .main) { _ in } }
+    }
+    /// While the AirPods microphone is open macOS treats it as a phone call, and a press on the stem arrives as "hang up".
+    /// No API reports that, but the Bluetooth service writes it to the system log, so it is read from there (needs an admin user).
+    private var presses: Process?, lastPress = Date.distantPast
+    private func listenToPresses(_ on: Bool) {
+        presses?.terminationHandler = nil; try? (presses?.standardInput as? Pipe)?.fileHandleForWriting.close(); presses = nil
+        guard on else { return }
+        let p = Process(), i = Pipe(), o = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")       // the shell stops the log reader when our end of stdin closes, even if we crash
+        p.arguments = ["-c", "/usr/bin/log stream --style compact --predicate \"$1\" </dev/null & read -r _; kill $!", "sh",
+                       ProcessInfo.processInfo.environment["T3V_PRESS"] ?? "process == \"bluetoothd\" AND eventMessage CONTAINS \"Received call hangup event\""]   // T3V_PRESS: tests
+        p.standardInput = i; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+        o.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData; if d.isEmpty { h.readabilityHandler = nil; return }
+            guard String(decoding: d, as: UTF8.self).split(separator: "\n").contains(where: { $0.hasPrefix("20") }) else { return }   // log lines start with the date, the header does not
+            DispatchQueue.main.async { self?.pressed() }
+        }
+        do { try p.run(); presses = p } catch { note("cannot watch AirPods presses: \(error.localizedDescription)") }
+    }
+    private func pressed() {
+        guard active, onHeadset(), Date().timeIntervalSince(lastPress) > 0.4 else { return }
+        lastPress = Date(); note("AirPods press"); toggleMic()
+    }
+    private func systemMute(_ v: Bool) -> Bool {
+        guard #available(macOS 14, *), headsetReady else { return false }
+        do { try AVAudioApplication.shared.setInputMuted(v); return true } catch { note("system mute failed: \(error.localizedDescription)"); return false }
+    }
+    private func headsetMute(_ v: Bool) -> Bool {               // any thread
+        if v { muteLock.lock(); silent = true; muteLock.unlock() }
+        DispatchQueue.main.async { if self.active, self.micOff != v { self.setMicOff(v); note("mic off \(v)") } else { self.gate() } }
+        return true
     }
     func togglePause() {
         guard active else { start(); return }
@@ -261,14 +311,16 @@ final class Model: ObservableObject {
         problem = ""; needsMicSettings = false
         AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async {
             guard ok else { self.needsMicSettings = true; self.problem = "Mikrofonga ruxsat berilmagan"; note("mic denied"); return }
-            do { try self.audio.start() } catch { self.audio.stop(); self.problem = "Mikrofon ochilmadi: \(error.localizedDescription)"; note(self.problem); return }
-            self.setPaused(false); self.setMicOff(false); self.active = true; self.said = ""; self.reply = ""
+            self.listenToHeadset(true)                          // before the microphone opens
+            do { try self.audio.start() } catch { self.listenToHeadset(false); self.audio.stop(); self.problem = "Mikrofon ochilmadi: \(error.localizedDescription)"; note(self.problem); return }
+            _ = self.systemMute(false)
+            self.setPaused(false); self.setMicOff(false); self.active = true; self.listenToPresses(true); self.said = ""; self.reply = ""
             self.tell(["t": "start"]); NSSound(named: "Tink")?.play()
         } }
     }
     func stop() { tell(["t": "stop"]); finish() }
-    private func finish() { if active { audio.stop(); NSSound(named: "Pop")?.play() }; active = false; state = "idle"; level = 0 }
-    func quit() { proc?.terminationHandler = nil; proc?.terminate() }
+    private func finish() { if active { _ = systemMute(false); listenToHeadset(false); listenToPresses(false); audio.stop(); NSSound(named: "Pop")?.play() }; active = false; state = "idle"; level = 0 }
+    func quit() { proc?.terminationHandler = nil; proc?.terminate(); listenToPresses(false) }
 }
 
 // MARK: - window

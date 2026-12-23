@@ -3,7 +3,7 @@
 Mac ilovasi: T3 Code'da ochiq turgan chat bilan ovozda gaplashish.
 
 - Ilova: `~/Applications/T3 Voice.app`. Tugma yoki Option+S suhbatni boshlaydi va tugatadi.
-- Option+M faqat mikrofonni o'chiradi va yoqadi: javob o'qilishi davom etadi.
+- Option+M faqat mikrofonni o'chiradi va yoqadi: javob o'qilishi davom etadi. AirPods oyoqchasini bir marta bosish ham shu ishni qiladi. macOS bu bosishni ilovaga bermaydi ("qo'ng'iroqni tugat" deb biladi), shuning uchun ilova uni tizim jurnalidan ushlaydi: administrator hisobi kerak.
 - Option+P suhbatni to'xtatib turadi (mikrofon o'chadi, o'qish to'xtaydi) va davom ettiradi. Suhbat yoqilmagan bo'lsa, boshlaydi.
 - Ovoz: oynada Ayol yoki Erkak tanlanadi, suhbat o'rtasida ham almashadi. Tanlov eslab qolinadi.
 - `app/main.swift`: oyna, mikrofon, ovoz chiqarish. `backend.mjs`: nutqni ajratish, STT (localhost:8178), T3'ga yuborish, ovozlash.
