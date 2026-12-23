@@ -162,7 +162,8 @@ final class Model: ObservableObject {
     @Published var needsMicSettings = false
     @Published var level: Float = 0
     @Published var ready = false
-    @Published private(set) var muted = false
+    @Published private(set) var paused = false          // mic off and nothing read aloud
+    @Published private(set) var micOff = false          // only the mic is off
     @Published var voice = UserDefaults.standard.string(forKey: "voice") ?? "m1" {      // f1 = woman, m1 = man
         didSet { UserDefaults.standard.set(voice, forKey: "voice"); tell(["t": "voice", "v": voice]) }
     }
@@ -240,14 +241,18 @@ final class Model: ObservableObject {
     }
 
     func toggle() { active ? stop() : start() }
-    func setMuted(_ v: Bool) {
-        muted = v; muteLock.lock(); silent = v; muteLock.unlock()
-        tell(["t": "pause", "v": v])                     // also silences the reply being read
+    private func gate() { muteLock.lock(); silent = paused || micOff; muteLock.unlock() }
+    private func setPaused(_ v: Bool) { paused = v; gate(); tell(["t": "pause", "v": v]) }
+    private func setMicOff(_ v: Bool) { micOff = v; gate(); tell(["t": "mic", "v": !v]) }   // a sentence said before this is still sent
+    func toggleMic() {
+        guard active else { start(); return }
+        setMicOff(!micOff); NSSound(named: micOff ? "Bottle" : "Tink")?.play()
+        note("mic off \(micOff)")
     }
     func togglePause() {
         guard active else { start(); return }
-        setMuted(!muted); NSSound(named: muted ? "Bottle" : "Tink")?.play()
-        note("paused \(muted)")
+        setPaused(!paused); NSSound(named: paused ? "Bottle" : "Tink")?.play()
+        note("paused \(paused)")
     }
     func interrupt() { tell(["t": "interrupt"]) }
 
@@ -257,7 +262,7 @@ final class Model: ObservableObject {
         AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async {
             guard ok else { self.needsMicSettings = true; self.problem = "Mikrofonga ruxsat berilmagan"; note("mic denied"); return }
             do { try self.audio.start() } catch { self.audio.stop(); self.problem = "Mikrofon ochilmadi: \(error.localizedDescription)"; note(self.problem); return }
-            self.setMuted(false); self.active = true; self.said = ""; self.reply = ""
+            self.setPaused(false); self.setMicOff(false); self.active = true; self.said = ""; self.reply = ""
             self.tell(["t": "start"]); NSSound(named: "Tink")?.play()
         } }
     }
@@ -271,8 +276,9 @@ final class Model: ObservableObject {
 struct Panel: View {
     @ObservedObject var m: Model
     private var label: String {
-        if m.active && m.muted { return "To‘xtatib turilibdi" }
+        if m.active && m.paused { return "To‘xtatib turilibdi" }
         switch m.state {
+        case "listening" where m.micOff: return "Mikrofon o‘chiq"
         case "listening": return "Tinglayapman, gapiring"
         case "hearing": return "Eshityapman…"
         case "transcribing": return "Matnga aylantiryapman…"
@@ -307,12 +313,14 @@ struct Panel: View {
                     Label(m.active ? "Suhbatni tugatish" : "Ovozli suhbatni boshlash", systemImage: m.active ? "stop.fill" : "mic.fill").frame(maxWidth: .infinity)
                 }.controlSize(.large).buttonStyle(.borderedProminent).tint(m.active ? .red : .accentColor).disabled(!m.ready || (!m.active && m.chat == nil))
                 if m.active {
-                    let t = m.muted ? "Davom ettirish" : "To‘xtatib turish"
-                    Button(action: m.togglePause) { Image(systemName: m.muted ? "play.fill" : "pause.fill") }.controlSize(.large).help(t).accessibilityLabel(t)
+                    let mt = m.micOff ? "Mikrofonni yoqish" : "Mikrofonni o‘chirish"
+                    Button(action: m.toggleMic) { Image(systemName: m.micOff ? "mic.slash.fill" : "mic.fill").foregroundStyle(m.micOff ? .red : .primary) }.controlSize(.large).help(mt).accessibilityLabel(mt)
+                    let t = m.paused ? "Davom ettirish" : "To‘xtatib turish"
+                    Button(action: m.togglePause) { Image(systemName: m.paused ? "play.fill" : "pause.fill") }.controlSize(.large).help(t).accessibilityLabel(t)
                 }
                 if m.state == "speaking" { Button(action: m.interrupt) { Image(systemName: "speaker.slash.fill") }.controlSize(.large).help("Javobni to‘xtatish").accessibilityLabel("Javobni to‘xtatish") }
             }
-            Text("⌃⌥Space: boshlash, tugatish\n⌃⌥M: to‘xtatib turish, davom ettirish").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("⌃⌥Space: boshlash, tugatish\n⌃⌥M: mikrofonni o‘chirish, yoqish\n⌃⌥P: to‘xtatib turish, davom ettirish").font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(14).frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
     }
@@ -321,7 +329,7 @@ struct Panel: View {
 final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model()
     var panel: NSPanel!
-    var hot: EventHotKeyRef?, hotPause: EventHotKeyRef?
+    var hot: EventHotKeyRef?, hotMic: EventHotKeyRef?, hotPause: EventHotKeyRef?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let host = NSHostingController(rootView: Panel(m: model))
@@ -346,10 +354,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { (NSApp.delegate as? Delegate)?.hotkey(id) }; return noErr
         }, 1, &spec, nil, nil)
         let st = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 1), GetApplicationEventTarget(), 0, &hot)
-        let sp = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 2), GetApplicationEventTarget(), 0, &hotPause)
-        note("app started, hotkey status \(st), pause \(sp)")
+        let sm = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 2), GetApplicationEventTarget(), 0, &hotMic)
+        let sp = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 3), GetApplicationEventTarget(), 0, &hotPause)
+        note("app started, hotkey status \(st), mic \(sm), pause \(sp)")
     }
-    func hotkey(_ id: UInt32) { panel.orderFrontRegardless(); id == 2 ? model.togglePause() : model.toggle() }
+    func hotkey(_ id: UInt32) { panel.orderFrontRegardless(); id == 2 ? model.toggleMic() : id == 3 ? model.togglePause() : model.toggle() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { panel.orderFrontRegardless(); return false }
     func applicationWillTerminate(_ n: Notification) { model.quit() }
 }

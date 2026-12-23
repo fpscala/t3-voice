@@ -1,5 +1,5 @@
 // Voice backend for the T3 Voice app. Speaks JSON lines with the Swift front end:
-//   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v} {t:'voice',v:'f1'|'m1'} {t:'pause',v}
+//   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v} {t:'voice',v:'f1'|'m1'} {t:'pause',v} {t:'mic',v}
 //   stdout: {t:'ready'|'state'|'target'|'user'|'agent'|'play'|'stopPlay'|'error'|'ended', ...}
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -115,7 +115,7 @@ function setVoice(v) {
   if (!VOICES.includes(v) || v === voice) return;
   voice = v; for (const it of queue) it.audio = null; if (on) prefetch();   // sentences not started yet use the new voice
 }
-let paused = false;
+let paused = false, micOff = false;                          // mic off: the app sends silence, replies are still read aloud
 function pause(v) {
   paused = v; if (!on) return;
   if (v) hush();
@@ -215,7 +215,7 @@ function stop(reason) {
 setInterval(() => {
   refreshTarget();
   if (hearing || pending || speaking) lastActivity = Date.now();
-  if (on && Date.now() - lastActivity > IDLE_END_MS) stop('idle');
+  if (on && Date.now() - lastActivity > IDLE_END_MS * (paused || micOff ? 10 : 1)) stop('idle');   // nothing can be overheard while off
 }, 700);
 
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -225,6 +225,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (m.t === 'stop') stop('user');
   else if (m.t === 'interrupt') hush();
   else if (m.t === 'pause') pause(!!m.v);
+  else if (m.t === 'mic') { micOff = !m.v; lastActivity = Date.now(); }
   else if (m.t === 'played') { if (playing?.id === m.id) playing.done(); }
   else if (m.t === 'echoSafe') echoSafe = m.v;
   else if (m.t === 'voice') setVoice(m.v);
