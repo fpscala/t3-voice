@@ -20,3 +20,7 @@ Mac ilovasi: T3 Code'da ochiq turgan chat bilan ovozda gaplashish.
 - `gec.ts`: pingdotgg/t3code PR #54080 dan (MIT).
 - `models/silero_vad.onnx`: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
 - Ovoz Microsoft Edge Read Aloud xizmatidan olinadi: javob matni Microsoft serveriga yuboriladi.
+
+## Litsenziya
+
+Bepul va ochiq: MIT (`LICENSE`). Uchinchi tomon yozuvlari: `THIRD_PARTY_NOTICES`.
