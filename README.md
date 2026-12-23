@@ -3,6 +3,7 @@
 Mac ilovasi: T3 Code'da ochiq turgan chat bilan ovozda gaplashish.
 
 - Ilova: `~/Applications/T3 Voice.app`. Tugma yoki Control+Option+Space suhbatni boshlaydi va tugatadi.
+- Control+Option+M suhbatni to'xtatib turadi (mikrofon o'chadi, o'qish to'xtaydi) va davom ettiradi. Suhbat yoqilmagan bo'lsa, boshlaydi.
 - Ovoz: oynada Ayol yoki Erkak tanlanadi, suhbat o'rtasida ham almashadi. Tanlov eslab qolinadi.
 - `app/main.swift`: oyna, mikrofon, ovoz chiqarish. `backend.mjs`: nutqni ajratish, STT (localhost:8178), T3'ga yuborish, ovozlash.
 - Ochiq chat T3 bazasidan faqat o'qish rejimida aniqlanadi (`~/.t3/userdata/statev2.sqlite`). T3 yangilanib jadval o'zgarsa, shu joy buzilishi mumkin.

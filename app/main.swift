@@ -242,7 +242,12 @@ final class Model: ObservableObject {
     func toggle() { active ? stop() : start() }
     func setMuted(_ v: Bool) {
         muted = v; muteLock.lock(); silent = v; muteLock.unlock()
-        if v { tell(["t": "drop"]) }                     // forget the half-heard sentence
+        tell(["t": "pause", "v": v])                     // also silences the reply being read
+    }
+    func togglePause() {
+        guard active else { start(); return }
+        setMuted(!muted); NSSound(named: muted ? "Bottle" : "Tink")?.play()
+        note("paused \(muted)")
     }
     func interrupt() { tell(["t": "interrupt"]) }
 
@@ -266,8 +271,9 @@ final class Model: ObservableObject {
 struct Panel: View {
     @ObservedObject var m: Model
     private var label: String {
+        if m.active && m.muted { return "To‘xtatib turilibdi" }
         switch m.state {
-        case "listening": return m.muted ? "Mikrofon o‘chirib qo‘yilgan" : "Tinglayapman, gapiring"
+        case "listening": return "Tinglayapman, gapiring"
         case "hearing": return "Eshityapman…"
         case "transcribing": return "Matnga aylantiryapman…"
         case "thinking": return "Agent ishlayapti…"
@@ -301,11 +307,12 @@ struct Panel: View {
                     Label(m.active ? "Suhbatni tugatish" : "Ovozli suhbatni boshlash", systemImage: m.active ? "stop.fill" : "mic.fill").frame(maxWidth: .infinity)
                 }.controlSize(.large).buttonStyle(.borderedProminent).tint(m.active ? .red : .accentColor).disabled(!m.ready || (!m.active && m.chat == nil))
                 if m.active {
-                    let t = m.muted ? "Mikrofonni yoqish" : "Mikrofonni vaqtincha o‘chirish"
-                    Button(action: { m.setMuted(!m.muted) }) { Image(systemName: m.muted ? "mic.slash.fill" : "mic.fill") }.controlSize(.large).help(t).accessibilityLabel(t)
+                    let t = m.muted ? "Davom ettirish" : "To‘xtatib turish"
+                    Button(action: m.togglePause) { Image(systemName: m.muted ? "play.fill" : "pause.fill") }.controlSize(.large).help(t).accessibilityLabel(t)
                 }
                 if m.state == "speaking" { Button(action: m.interrupt) { Image(systemName: "speaker.slash.fill") }.controlSize(.large).help("Javobni to‘xtatish").accessibilityLabel("Javobni to‘xtatish") }
             }
+            Text("⌃⌥Space: boshlash, tugatish\n⌃⌥M: to‘xtatib turish, davom ettirish").font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(14).frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
     }
@@ -314,7 +321,7 @@ struct Panel: View {
 final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model()
     var panel: NSPanel!
-    var hot: EventHotKeyRef?
+    var hot: EventHotKeyRef?, hotPause: EventHotKeyRef?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let host = NSHostingController(rootView: Panel(m: model))
@@ -332,13 +339,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
         sub.addItem(withTitle: "T3 Voice’ni yopish", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.submenu = sub; menu.addItem(item); NSApp.mainMenu = menu
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { (NSApp.delegate as? Delegate)?.hotkey() }; return noErr
+        InstallEventHandler(GetApplicationEventTarget(), { _, e, _ in
+            var k = EventHotKeyID()
+            GetEventParameter(e, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &k)
+            let id = k.id
+            DispatchQueue.main.async { (NSApp.delegate as? Delegate)?.hotkey(id) }; return noErr
         }, 1, &spec, nil, nil)
         let st = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 1), GetApplicationEventTarget(), 0, &hot)
-        note("app started, hotkey status \(st)")
+        let sp = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x54335643, id: 2), GetApplicationEventTarget(), 0, &hotPause)
+        note("app started, hotkey status \(st), pause \(sp)")
     }
-    func hotkey() { panel.orderFrontRegardless(); model.toggle() }
+    func hotkey(_ id: UInt32) { panel.orderFrontRegardless(); id == 2 ? model.togglePause() : model.toggle() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { panel.orderFrontRegardless(); return false }
     func applicationWillTerminate(_ n: Notification) { model.quit() }
 }

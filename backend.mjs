@@ -1,5 +1,5 @@
 // Voice backend for the T3 Voice app. Speaks JSON lines with the Swift front end:
-//   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v} {t:'voice',v:'f1'|'m1'}
+//   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v} {t:'voice',v:'f1'|'m1'} {t:'pause',v}
 //   stdout: {t:'ready'|'state'|'target'|'user'|'agent'|'play'|'stopPlay'|'error'|'ended', ...}
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -83,6 +83,7 @@ let queue = [], speaking = false, playSeq = 0, playing = null, abort = new Abort
 function say(text) {
   let s = toSpeakable(text).trim();
   if (s.length > MAX_SPOKEN) s = s.slice(0, MAX_SPOKEN).replace(/[^.!?…]*$/, '') + ' Qolgani ekranda.';
+  if (paused) return;                                        // paused: the reply stays on screen only
   for (const text of splitSentences(s)) queue.push({ text });
   pump();
 }
@@ -113,6 +114,12 @@ async function pump() {
 function setVoice(v) {
   if (!VOICES.includes(v) || v === voice) return;
   voice = v; for (const it of queue) it.audio = null; if (on) prefetch();   // sentences not started yet use the new voice
+}
+let paused = false;
+function pause(v) {
+  paused = v; if (!on) return;
+  if (v) hush();
+  newSegmenter(); lastActivity = Date.now(); pushState();      // forget the half-heard sentence
 }
 function hush() {
   queue = []; abort.abort(); abort = new AbortController();
@@ -217,7 +224,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (m.t === 'start') start();
   else if (m.t === 'stop') stop('user');
   else if (m.t === 'interrupt') hush();
-  else if (m.t === 'drop') { if (on) { newSegmenter(); pushState(); } }
+  else if (m.t === 'pause') pause(!!m.v);
   else if (m.t === 'played') { if (playing?.id === m.id) playing.done(); }
   else if (m.t === 'echoSafe') echoSafe = m.v;
   else if (m.t === 'voice') setVoice(m.v);
