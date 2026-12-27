@@ -16,51 +16,63 @@ func note(_ s: String) {
     }
 }
 
+/// Helpers for reading the current macOS default audio input/output devices.
+func defaultAudioDevice(_ sel: AudioObjectPropertySelector) -> AudioDeviceID {
+    var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var d = AudioDeviceID(0), n = UInt32(MemoryLayout<AudioDeviceID>.size)
+    AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &d); return d
+}
+func audioDeviceName(_ d: AudioDeviceID) -> String {
+    var a = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var s: Unmanaged<CFString>?, n = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    guard AudioObjectGetPropertyData(d, &a, 0, nil, &n, &s) == noErr, let s else { return "" }
+    return s.takeRetainedValue() as String
+}
+func defaultInputName() -> String { audioDeviceName(defaultAudioDevice(kAudioHardwarePropertyDefaultInputDevice)) }
+
 /// True when sound goes to a Bluetooth headset that is also the microphone (AirPods): no echo to cancel there.
 func onHeadset() -> Bool {
-    func device(_ sel: AudioObjectPropertySelector) -> AudioDeviceID {
-        var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var d = AudioDeviceID(0), n = UInt32(MemoryLayout<AudioDeviceID>.size)
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &d); return d
-    }
-    func name(_ d: AudioDeviceID) -> String {
-        var a = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var s: Unmanaged<CFString>?, n = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(d, &a, 0, nil, &n, &s) == noErr, let s else { return "" }
-        return s.takeRetainedValue() as String
-    }
     func bluetooth(_ d: AudioDeviceID) -> Bool {
         var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var t = UInt32(0), n = UInt32(4); AudioObjectGetPropertyData(d, &a, 0, nil, &n, &t)
         return t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE
     }
-    let i = device(kAudioHardwarePropertyDefaultInputDevice), o = device(kAudioHardwarePropertyDefaultOutputDevice)
-    return bluetooth(o) && bluetooth(i) && name(i) == name(o)
+    let i = defaultAudioDevice(kAudioHardwarePropertyDefaultInputDevice), o = defaultAudioDevice(kAudioHardwarePropertyDefaultOutputDevice)
+    return bluetooth(o) && bluetooth(i) && audioDeviceName(i) == audioDeviceName(o)
 }
 
 // MARK: - audio in and out (one engine, so echo cancellation knows what we play)
 
-final class Audio {
+final class Audio: NSObject, AVAudioPlayerDelegate {
     var onChunk: ((Data, Float) -> Void)?      // s16le 16 kHz mono, peak level (audio thread)
     var onPlayed: ((Int) -> Void)?
     var onProblem: ((String) -> Void)?
     var onEcho: ((Bool) -> Void)?
+    var onHeadsetChange: ((Bool) -> Void)?
+    var onMicNameChange: ((String) -> Void)?
     private var engine: AVAudioEngine?
     private var player = AVAudioPlayerNode()
+    private var standalonePlayer: AVAudioPlayer?
+    private var standaloneId: Int?
     private var observer: NSObjectProtocol?
     private var watchdog: Timer?
-    private var wanted = false, voiceProcessingWorks = true
+    private var wanted = false
+    // Voice processing on macOS 26+ fails with CoreAudio -10875 on built-in/USB mics and poisons the output unit;
+    // keep it off by default (backend.mjs gates mic input during playback when !echoSafe).
+    private var voiceProcessingWorks = ProcessInfo.processInfo.environment["T3V_VP"] == "1"
     private var useVoiceProcessing: Bool { voiceProcessingWorks && !headset }
     private var headset = false
     private let lock = NSLock()
     private var lastSound = Date()
 
     func start() throws {
-        wanted = true; voiceProcessingWorks = true; headset = onHeadset()
+        wanted = true
+        voiceProcessingWorks = ProcessInfo.processInfo.environment["T3V_VP"] == "1"
+        headset = onHeadset()
         do { try open() } catch {
-            guard useVoiceProcessing else { throw error }
+            guard useVoiceProcessing else { close(); throw error }
             note("voice processing failed: \(error.localizedDescription)"); voiceProcessingWorks = false
-            close(); try open()
+            close(); Thread.sleep(forTimeInterval: 0.25); try open()
         }
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.check() }
@@ -72,6 +84,7 @@ final class Audio {
 
     private func open() throws {
         headset = onHeadset()
+        let mic = defaultInputName()
         let e = AVAudioEngine()
         try listen(on: e)
         player = AVAudioPlayerNode()
@@ -80,18 +93,22 @@ final class Audio {
         engine = e; touch()
         e.prepare(); try e.start()
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [weak self] _ in
-            guard let self, self.wanted, let e = self.engine, !e.isRunning else { return }
+            guard let self, self.wanted else { return }
             note("audio device changed"); self.reopen()
         }
         onEcho?(useVoiceProcessing || headset)
-        note("audio open: echo cancellation \(useVoiceProcessing), headset \(headset)")
+        onHeadsetChange?(headset)
+        onMicNameChange?(mic)
+        note("audio open: mic \"\(mic)\", echo cancellation \(useVoiceProcessing), headset \(headset)")
     }
 
     private func listen(on e: AVAudioEngine) throws {
         let input = e.inputNode
-        try input.setVoiceProcessingEnabled(useVoiceProcessing)
-        if useVoiceProcessing, #available(macOS 14.0, *) {
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        if useVoiceProcessing {
+            try input.setVoiceProcessingEnabled(true)
+            if #available(macOS 14.0, *) {
+                input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+            }
         }
         let hw = input.outputFormat(forBus: 0)
         guard hw.sampleRate > 0, hw.channelCount > 0 else {
@@ -124,7 +141,7 @@ final class Audio {
 
     private func close() {
         if let o = observer { NotificationCenter.default.removeObserver(o) }; observer = nil
-        if let e = engine { player.stop(); e.inputNode.removeTap(onBus: 0); e.stop() }
+        if let e = engine { player.stop(); e.inputNode.removeTap(onBus: 0); e.stop(); e.reset() }
         engine = nil
     }
 
@@ -145,14 +162,39 @@ final class Audio {
     }
 
     func play(_ path: String, id: Int) {
-        guard let e = engine, e.isRunning, let f = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else {
-            note("cannot play \(id)"); onPlayed?(id); return
+        let url = URL(fileURLWithPath: path)
+        if let e = engine, e.isRunning {
+            guard let f = try? AVAudioFile(forReading: url) else {
+                note("cannot play \(id)"); onPlayed?(id); return
+            }
+            if f.processingFormat != player.outputFormat(forBus: 0) { e.connect(player, to: e.mainMixerNode, format: f.processingFormat) }
+            player.scheduleFile(f, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in DispatchQueue.main.async { self?.onPlayed?(id) } }
+            player.play()
+            return
         }
-        if f.processingFormat != player.outputFormat(forBus: 0) { e.connect(player, to: e.mainMixerNode, format: f.processingFormat) }
-        player.scheduleFile(f, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in DispatchQueue.main.async { self?.onPlayed?(id) } }
-        player.play()
+        // Standalone read-aloud when the mic is off: play directly without opening the microphone or AirPods HFP.
+        standalonePlayer?.stop(); standalonePlayer = nil; standaloneId = nil
+        do {
+            let p = try AVAudioPlayer(contentsOf: url)
+            p.delegate = self
+            standalonePlayer = p; standaloneId = id
+            if !p.play() {
+                standalonePlayer = nil; standaloneId = nil
+                note("cannot play standalone \(id)"); onPlayed?(id)
+            }
+        } catch {
+            note("cannot play standalone \(id): \(error.localizedDescription)"); onPlayed?(id)
+        }
     }
-    func stopPlay() { player.stop() }
+    func stopPlay() {
+        player.stop()
+        standalonePlayer?.stop(); standalonePlayer = nil; standaloneId = nil
+    }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedId = standaloneId
+        standalonePlayer = nil; standaloneId = nil
+        if let finishedId { DispatchQueue.main.async { self.onPlayed?(finishedId) } }
+    }
 }
 
 // MARK: - model
@@ -167,11 +209,17 @@ final class Model: ObservableObject {
     @Published var needsMicSettings = false
     @Published var level: Float = 0
     @Published var ready = false
+    @Published var frontendConnected = false
+    @Published var airpods = false
+    @Published var micName = ""
     @Published private(set) var paused = false          // mic off and nothing read aloud
     @Published private(set) var micOff = false          // only the mic is off
     @Published var voice = UserDefaults.standard.string(forKey: "voice") ?? "m1" {      // f1 = woman, m1 = man
         didSet { UserDefaults.standard.set(voice, forKey: "voice"); tell(["t": "voice", "v": voice]) }
     }
+    var onFrontendChange: ((Bool) -> Void)?
+    var onShowPanel: (() -> Void)?
+    var onUiChange: (() -> Void)?
     private var feed = ProcessInfo.processInfo.environment["T3V_FEED"].map { (try? Data(contentsOf: URL(fileURLWithPath: $0))) ?? Data() }  // tests: raw s16le 16 kHz instead of the microphone
     private let muteLock = NSLock()
     private var silent = false
@@ -194,8 +242,10 @@ final class Model: ObservableObject {
             DispatchQueue.main.async { self.level = max(peak, self.level * 0.8) }
         }
         audio.onPlayed = { [weak self] id in self?.tell(["t": "played", "id": id]) }
-        audio.onProblem = { [weak self] s in self?.problem = s }
+        audio.onProblem = { [weak self] s in self?.problem = s; self?.syncUi() }
         audio.onEcho = { [weak self] v in self?.tell(["t": "echoSafe", "v": v]) }
+        audio.onHeadsetChange = { [weak self] v in DispatchQueue.main.async { self?.airpods = v; self?.syncUi() } }
+        audio.onMicNameChange = { [weak self] name in DispatchQueue.main.async { self?.micName = name; self?.onUiChange?() } }
         launchBackend()
     }
 
@@ -225,6 +275,38 @@ final class Model: ObservableObject {
         writeQueue.async { [weak self] in try? self?.pipeIn?.write(contentsOf: d + Data([10])) }
     }
 
+    func syncUi() {
+        tell([
+            "t": "ui",
+            "active": active,
+            "micOff": micOff,
+            "paused": paused,
+            "airpods": airpods,
+            "needsMicSettings": needsMicSettings,
+            "problem": problem,
+        ])
+        onUiChange?()
+    }
+
+    private func handleCmd(_ m: [String: Any]) {
+        guard let action = m["action"] as? String else { return }
+        switch action {
+        case "start": start()
+        case "stop": stop()
+        case "toggle": toggle()
+        case "toggleMic": toggleMic()
+        case "togglePause": togglePause()
+        case "interrupt": interrupt()
+        case "setVoice":
+            if let v = m["v"] as? String, (v == "f1" || v == "m1"), voice != v { voice = v }
+        case "openMicSettings":
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+        case "showPanel":
+            onShowPanel?()
+        default: break
+        }
+    }
+
     private func receive(_ d: Data) {
         buffer.append(d)
         while let nl = buffer.firstIndex(of: 10) {
@@ -233,15 +315,21 @@ final class Model: ObservableObject {
             if t != "target" || !active { note(String(decoding: line, as: UTF8.self)) }
             let text = m["text"] as? String ?? ""
             switch t {
-            case "ready": ready = true; problem = ""; tell(["t": "voice", "v": voice]); if CommandLine.arguments.contains("--start") { start() }
-            case "state": state = m["s"] as? String ?? state
+            case "ready": ready = true; problem = ""; tell(["t": "voice", "v": voice]); syncUi(); if CommandLine.arguments.contains("--start") { start() }
+            case "state": state = m["s"] as? String ?? state; onUiChange?()
             case "target": chat = m["title"] as? String
             case "user": said = text; reply = ""; problem = ""
             case "agent": reply = text
             case "play": audio.play(m["file"] as? String ?? "", id: m["id"] as? Int ?? 0)
             case "stopPlay": audio.stopPlay()
             case "error": problem = text
-            case "ended": finish(); if m["reason"] as? String == "idle" { problem = "Uzoq jimlikdan keyin suhbat tugadi" }
+            case "ended": finish(); if m["reason"] as? String == "idle" { problem = "Uzoq jimlikdan keyin suhbat tugadi"; syncUi() }
+            case "frontend":
+                let connected = m["connected"] as? Bool ?? false
+                frontendConnected = connected
+                onFrontendChange?(connected)
+                onUiChange?()
+            case "cmd": handleCmd(m)
             default: break
             }
         }
@@ -249,8 +337,8 @@ final class Model: ObservableObject {
 
     func toggle() { active ? stop() : start() }
     private func gate() { muteLock.lock(); silent = paused || micOff; muteLock.unlock() }
-    private func setPaused(_ v: Bool) { paused = v; gate(); tell(["t": "pause", "v": v]) }
-    private func setMicOff(_ v: Bool) { micOff = v; gate(); tell(["t": "mic", "v": !v]) }   // a sentence said before this is still sent
+    private func setPaused(_ v: Bool) { paused = v; gate(); tell(["t": "pause", "v": v]); syncUi() }
+    private func setMicOff(_ v: Bool) { micOff = v; gate(); tell(["t": "mic", "v": !v]); syncUi() }   // a sentence said before this is still sent
     func toggleMic() {
         guard active else { start(); return }
         let v = !micOff
@@ -310,16 +398,16 @@ final class Model: ObservableObject {
         guard !active, ready else { return }
         problem = ""; needsMicSettings = false
         AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async {
-            guard ok else { self.needsMicSettings = true; self.problem = "Mikrofonga ruxsat berilmagan"; note("mic denied"); return }
+            guard ok else { self.needsMicSettings = true; self.problem = "Mikrofonga ruxsat berilmagan"; self.syncUi(); note("mic denied"); return }
             self.listenToHeadset(true)                          // before the microphone opens
-            do { try self.audio.start() } catch { self.listenToHeadset(false); self.audio.stop(); self.problem = "Mikrofon ochilmadi: \(error.localizedDescription)"; note(self.problem); return }
+            do { try self.audio.start() } catch { self.listenToHeadset(false); self.audio.stop(); self.problem = "Mikrofon ochilmadi: \(error.localizedDescription)"; self.syncUi(); note(self.problem); return }
             _ = self.systemMute(false)
-            self.setPaused(false); self.setMicOff(false); self.active = true; self.listenToPresses(true); self.said = ""; self.reply = ""
+            self.active = true; self.setPaused(false); self.setMicOff(false); self.listenToPresses(true); self.said = ""; self.reply = ""
             self.tell(["t": "start"]); NSSound(named: "Tink")?.play()
         } }
     }
     func stop() { tell(["t": "stop"]); finish() }
-    private func finish() { if active { _ = systemMute(false); listenToHeadset(false); listenToPresses(false); audio.stop(); NSSound(named: "Pop")?.play() }; active = false; state = "idle"; level = 0 }
+    private func finish() { if active { _ = systemMute(false); listenToHeadset(false); listenToPresses(false); audio.stop(); NSSound(named: "Pop")?.play() }; active = false; airpods = false; state = "idle"; level = 0; syncUi() }
     func quit() { proc?.terminationHandler = nil; proc?.terminate(); listenToPresses(false) }
 }
 
@@ -381,6 +469,11 @@ struct Panel: View {
 final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model()
     var panel: NSPanel!
+    var statusItem: NSStatusItem!
+    var statusLabelItem: NSMenuItem!
+    var toggleMenuItem: NSMenuItem!
+    var micMenuItem: NSMenuItem!
+    var pauseMenuItem: NSMenuItem!
     var hot: EventHotKeyRef?, hotMic: EventHotKeyRef?, hotPause: EventHotKeyRef?
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -395,6 +488,31 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if !panel.setFrameUsingName("T3Voice"), let v = NSScreen.main?.visibleFrame { panel.setFrameTopLeftPoint(NSPoint(x: v.maxX - 330, y: v.maxY - 20)) }
         panel.setFrameAutosaveName("T3Voice")
         panel.orderFrontRegardless()
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let statusMenu = NSMenu()
+        statusLabelItem = NSMenuItem(title: "T3 Voice tayyor", action: nil, keyEquivalent: "")
+        statusLabelItem.isEnabled = false
+        toggleMenuItem = NSMenuItem(title: "Ovozli suhbatni boshlash (⌥S)", action: #selector(menuToggle), keyEquivalent: "")
+        micMenuItem = NSMenuItem(title: "Mikrofonni o‘chirish (⌥M)", action: #selector(menuMic), keyEquivalent: "")
+        pauseMenuItem = NSMenuItem(title: "To‘xtatib turish (⌥P)", action: #selector(menuPause), keyEquivalent: "")
+        let showItem = NSMenuItem(title: "Suzuvchi oynani ko‘rsatish", action: #selector(menuShowPanel), keyEquivalent: "")
+        let quitItem = NSMenuItem(title: "T3 Voice’ni yopish", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        for it in [statusLabelItem!, NSMenuItem.separator(), toggleMenuItem!, micMenuItem!, pauseMenuItem!, NSMenuItem.separator(), showItem, quitItem] {
+            if it.action != nil && it.target == nil && it != quitItem { it.target = self }
+            statusMenu.addItem(it)
+        }
+        statusItem.menu = statusMenu
+        updateStatusIcon()
+
+        model.onFrontendChange = { [weak self] connected in
+            guard let self else { return }
+            if connected { self.panel.orderOut(nil) }
+            self.updateStatusIcon()
+        }
+        model.onShowPanel = { [weak self] in self?.panel.orderFrontRegardless() }
+        model.onUiChange = { [weak self] in self?.updateStatusIcon() }
+
         let menu = NSMenu(), item = NSMenuItem(), sub = NSMenu()
         sub.addItem(withTitle: "T3 Voice’ni yopish", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.submenu = sub; menu.addItem(item); NSApp.mainMenu = menu
@@ -410,7 +528,26 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let sp = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(optionKey), EventHotKeyID(signature: 0x54335643, id: 3), GetApplicationEventTarget(), 0, &hotPause)
         note("app started, hotkey status \(st), mic \(sm), pause \(sp)")
     }
-    func hotkey(_ id: UInt32) { panel.orderFrontRegardless(); id == 2 ? model.toggleMic() : id == 3 ? model.togglePause() : model.toggle() }
+    private func updateStatusIcon() {
+        let symbol = !model.active ? "waveform" : model.micOff ? "mic.slash.fill" : model.paused ? "pause.circle.fill" : "mic.fill"
+        statusItem?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "T3 Voice")
+        let conn = model.frontendConnected ? "T3 Code ulangan" : "Alohida rejim"
+        let micSuffix = model.active && !model.micName.isEmpty ? " (\(model.micName))" : ""
+        statusLabelItem?.title = model.active ? "\(conn) · \(model.micOff ? "Mikrofon o‘chiq" : model.paused ? "Pauza" : "Faol")\(micSuffix)" : conn
+        toggleMenuItem?.title = model.active ? "Suhbatni tugatish (⌥S)" : "Ovozli suhbatni boshlash (⌥S)"
+        micMenuItem?.title = model.micOff ? "Mikrofonni yoqish (⌥M)" : "Mikrofonni o‘chirish (⌥M)"
+        micMenuItem?.isEnabled = model.active
+        pauseMenuItem?.title = model.paused ? "Davom ettirish (⌥P)" : "To‘xtatib turish (⌥P)"
+        pauseMenuItem?.isEnabled = model.active
+    }
+    @objc func menuToggle() { model.toggle() }
+    @objc func menuMic() { model.toggleMic() }
+    @objc func menuPause() { model.togglePause() }
+    @objc func menuShowPanel() { panel.orderFrontRegardless() }
+    func hotkey(_ id: UInt32) {
+        if !model.frontendConnected { panel.orderFrontRegardless() }
+        id == 2 ? model.toggleMic() : id == 3 ? model.togglePause() : model.toggle()
+    }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { panel.orderFrontRegardless(); return false }
     func applicationWillTerminate(_ n: Notification) { model.quit() }
 }

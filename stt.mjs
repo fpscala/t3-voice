@@ -7,6 +7,7 @@ import readline from 'node:readline';
 const HERE = import.meta.dirname, PYTHON = path.join(HERE, '.venv/bin/python');
 export const hasWhisper = fs.existsSync(PYTHON) && fs.existsSync(path.join(HERE, 'stt-model/weights.safetensors'));
 
+export const UNCLEAR = 'takroriy matn';                     // the error stt.py gives when the sound is not speech it can make out
 let proc = null, ready = null, seq = 0;
 const jobs = new Map();
 export function warmUpStt() {

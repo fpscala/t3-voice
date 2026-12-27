@@ -2,24 +2,30 @@
 //   stdin : {t:'start'|'stop'|'interrupt'} {t:'audio',d:<base64 s16le 16 kHz mono>} {t:'played',id} {t:'echoSafe',v} {t:'voice',v:'f1'|'m1'} {t:'pause',v} {t:'mic',v}
 //   stdout: {t:'ready'|'state'|'target'|'user'|'agent'|'play'|'stopPlay'|'error'|'ended', ...}
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { WebSocketServer } from 'ws';
 import { createVad, createSegmenter } from './vad.mjs';
 import { VOICES, speak, warmUp, coolDown } from './tts.mjs';
-import { hasWhisper, whisper, warmUpStt, coolDownStt } from './stt.mjs';
+import { UNCLEAR, hasWhisper, whisper, warmUpStt, coolDownStt } from './stt.mjs';
 import { fixTerms, splitSentences, toSpeakable } from './text.mjs';
 
 const STT = 'http://localhost:8178';
+const USE_WHISPER = process.env.T3V_STT === 'whisper' && hasWhisper;
+const WS_PORT = Number(process.env.T3V_WS_PORT ?? 8179);
 const FIXED_THREAD = process.env.T3V_THREAD;                 // tests only: thread id, or a file holding it, instead of the open chat
 const IDLE_END_MS = Number(process.env.T3V_IDLE_MS || 180000); // close the mic if nobody talks
-const MAX_SPOKEN = 700;                                      // characters read aloud per agent message
+const MAX_SPOKEN = 700;                                      // characters read aloud per agent message in live voice chat
+const MAX_READ_ALOUD = 8000;                                 // characters read aloud when user clicks Read Aloud on a response
 const HINT = "\n\n[Ovozli suhbat: javobing ovozlanib o'qiladi. Qisqa, sodda o'zbekcha (lotin) javob ber; jadval, kod va fayl yo'llarini o'qima, kerak bo'lsa \"ekranda yozdim\" de. Matn nutqdan tanilgan, xato so'zlar bo'lishi mumkin: inglizcha texnik atamalar ko'pincha o'zbekcha so'zga o'xshab yoziladi (masalan \"sammit kush\" = commit push), ma'nosiga qarab tikla; amal xavfli yoki noaniq bo'lsa, qayta so'ra.]";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 't3voice-'));
 const send = m => process.stdout.write(JSON.stringify(m) + '\n');
-const fail = text => send({ t: 'error', text });
+let lastProblem = '', lastSaid = '', lastReply = '', isReady = false;
+const fail = text => { lastProblem = text; send({ t: 'error', text }); pushSnapshot(); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- T3: open chat, messages, runs (read-only) ----------
@@ -32,15 +38,22 @@ const qThread = db.prepare('select thread_id id, title from orchestration_v2_pro
 const qRun = db.prepare('select status from orchestration_v2_projection_runs where run_id=?');
 const qReplies = db.prepare(`select message_id id, json_extract(payload_json,'$.text') text from orchestration_v2_projection_messages
   where thread_id=? and run_id=? and role='assistant' and streaming=0 and created_at>=? order by created_at`);
-const openChat = () => FIXED_THREAD ? qThread.get(FIXED_THREAD.startsWith('/') ? fs.readFileSync(FIXED_THREAD, 'utf8').trim() : FIXED_THREAD) : qOpen.get();
+const wsClients = new Set();
+const hasFrontend = () => wsClients.size > 0;
+let frontendTarget = null, frontendThinking = false;
+const openChat = () => {
+  if (hasFrontend() && frontendTarget?.id) return frontendTarget;
+  return FIXED_THREAD ? qThread.get(FIXED_THREAD.startsWith('/') ? fs.readFileSync(FIXED_THREAD, 'utf8').trim() : FIXED_THREAD) : qOpen.get();
+};
 
-let shown = '', openId = null;
+let shown = '', openId = null, currentTarget = null;
 function refreshTarget() {
   try {
     const c = openChat();
-    if ((c?.id ?? null) !== openId) { openId = c?.id ?? null; if (on) hush(); }   // another chat opened: the old one goes quiet
+    currentTarget = c ? { id: c.id, title: c.title ?? null } : null;
+    if ((c?.id ?? null) !== openId) { openId = c?.id ?? null; spokenByTurn.clear(); if (on) hush(); }   // another chat opened: the old one goes quiet
     const key = c ? c.id + c.title : '-';
-    if (key !== shown) { shown = key; send({ t: 'target', id: c?.id ?? null, title: c?.title ?? null }); }
+    if (key !== shown) { shown = key; send({ t: 'target', id: c?.id ?? null, title: c?.title ?? null }); pushSnapshot(); }
     return c;
   } catch (e) { fail(`T3 bazasi o‘qilmadi: ${e.message}`); }
 }
@@ -48,9 +61,37 @@ function refreshTarget() {
 // ---------- state ----------
 let on = false, session = 0, hearing = false, transcribing = 0, pending = 0, echoSafe = false;
 let lastActivity = 0, lastPlayEnd = 0, prevState = '';
+let ui = { active: false, micOff: false, paused: false, airpods: false, needsMicSettings: false, swiftProblem: '' };
+function snapshot() {
+  return {
+    t: 'snapshot',
+    ready: isReady,
+    active: on || ui.active,
+    state: prevState || 'idle',
+    micOff,
+    paused,
+    voice,
+    airpods: ui.airpods,
+    echoSafe,
+    problem: ui.swiftProblem || lastProblem,
+    needsMicSettings: ui.needsMicSettings,
+    said: lastSaid,
+    reply: lastReply,
+    readingId,
+    target: currentTarget,
+  };
+}
+function broadcast(msg) {
+  if (!wsClients.size) return;
+  const s = JSON.stringify(msg);
+  for (const ws of wsClients) if (ws.readyState === 1) try { ws.send(s); } catch {}
+}
+function pushSnapshot() { broadcast(snapshot()); }
 function pushState() {
-  const s = !on ? 'idle' : hearing ? 'hearing' : transcribing ? 'transcribing' : speaking ? 'speaking' : pending ? 'thinking' : 'listening';
-  if (s !== prevState) { prevState = s; send({ t: 'state', s }); }
+  const s = !on
+    ? (speaking || readingId ? 'speaking' : 'idle')
+    : hearing ? 'hearing' : transcribing ? 'transcribing' : speaking ? 'speaking' : (pending || frontendThinking) ? 'thinking' : 'listening';
+  if (s !== prevState) { prevState = s; send({ t: 'state', s }); pushSnapshot(); }
 }
 
 // ---------- speech to text ----------
@@ -62,10 +103,11 @@ function wav16(f32) {
   for (let i = 0; i < f32.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(f32[i] * 32768))), 44 + i * 2);
   return b;
 }
+/** Text of the speech, or null when the sound could not be made out. */
 async function transcribe(f32) {
   const wav = wav16(f32);
-  if (hasWhisper) try { return fixTerms(await whisper(wav.subarray(44))); }
-  catch (e) { console.error(`whisper: ${e.message}, tinyasr ishlatildi`); }
+  if (USE_WHISPER) try { return fixTerms(await whisper(wav.subarray(44))); }
+  catch (e) { if (e.message === UNCLEAR) return null; console.error(`whisper: ${e.message}, tinyasr ishlatildi`); }
   const fd = new FormData();
   fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
   fd.append('model', 'tinyasr-uz'); fd.append('language', 'uz-Latn'); fd.append('response_format', 'json');
@@ -84,11 +126,60 @@ async function ensureStt() {
 // ---------- speaking: one queue shared by all replies ----------
 let voice = VOICES.includes(process.env.T3V_VOICE) ? process.env.T3V_VOICE : 'm1';
 let queue = [], speaking = false, playSeq = 0, playing = null, abort = new AbortController();
+let readingId = null, coolDownTimer = null;
+const spokenByTurn = new Map();
+function cancelCoolDown() { if (coolDownTimer) { clearTimeout(coolDownTimer); coolDownTimer = null; } }
+function scheduleCoolDown() {
+  cancelCoolDown();
+  if (on) return;
+  coolDownTimer = setTimeout(() => { coolDownTimer = null; if (!on && !speaking && !readingId) coolDown(); }, 60000);
+  coolDownTimer.unref();
+}
 function say(text) {
   let s = toSpeakable(text).trim();
   if (s.length > MAX_SPOKEN) s = s.slice(0, MAX_SPOKEN).replace(/[^.!?…]*$/, '') + ' Qolgani ekranda.';
   if (paused) return;                                        // paused: the reply stays on screen only
   for (const text of splitSentences(s)) queue.push({ text });
+  pump();
+}
+function readAloud(id, text) {
+  hush();
+  let s = toSpeakable(text).trim();
+  if (!s) return;
+  if (s.length > MAX_READ_ALOUD) s = s.slice(0, MAX_READ_ALOUD).replace(/[^.!?…]*$/, '') + ' Qolgani ekranda.';
+  const chunks = splitSentences(s, { min: 15 });
+  if (!chunks.length) return;
+  cancelCoolDown();
+  warmUp();
+  readingId = String(id);
+  lastProblem = '';
+  for (const chunk of chunks) queue.push({ text: chunk });
+  pushState(); pushSnapshot();
+  pump();
+}
+function sayStreamChunk(turnId, rawText) {
+  if (!on || paused) return;
+  const key = String(turnId || 'default');
+  let entry = spokenByTurn.get(key);
+  if (!entry) {
+    entry = { chars: 0, capped: false };
+    spokenByTurn.set(key, entry);
+    if (spokenByTurn.size > 24) spokenByTurn.delete(spokenByTurn.keys().next().value);
+  }
+  if (entry.capped) return;
+  let s = toSpeakable(rawText).trim();
+  if (!s) return;
+  const remaining = MAX_SPOKEN - entry.chars;
+  if (s.length > remaining) {
+    s = s.slice(0, Math.max(0, remaining)).replace(/[^.!?…]*$/, '').trim();
+    s = (s ? s + ' ' : '') + 'Qolgani ekranda.';
+    entry.capped = true;
+  }
+  entry.chars += s.length;
+  lastReply = lastReply ? `${lastReply} ${s}`.slice(-500) : s;
+  send({ t: 'agent', text: lastReply });
+  pushSnapshot();
+  for (const chunk of splitSentences(s, { min: 10 })) queue.push({ text: chunk });
   pump();
 }
 function prefetch() {
@@ -97,12 +188,12 @@ function prefetch() {
 async function pump() {
   if (speaking) return;
   speaking = true;
-  while (on && queue.length) {
+  while ((on || readingId) && queue.length) {
     prefetch();
     const it = queue[0]; const mine = abort;
     try {
       const file = await it.audio;
-      while (hearing && !mine.signal.aborted) await sleep(100);   // never talk over the user
+      while (on && hearing && !mine.signal.aborted) await sleep(100);   // never talk over the user
       if (mine.signal.aborted) continue;
       queue.shift(); prefetch();
       const id = ++playSeq; pushState();
@@ -113,21 +204,27 @@ async function pump() {
       queue.shift(); fail(`Ovozlab bo‘lmadi: ${e.message}`);
     }
   }
-  speaking = false; lastPlayEnd = lastActivity = Date.now(); pushState();
+  speaking = false;
+  if (readingId && !queue.length) { readingId = null; scheduleCoolDown(); }
+  lastPlayEnd = lastActivity = Date.now(); pushState(); pushSnapshot();
 }
 function setVoice(v) {
   if (!VOICES.includes(v) || v === voice) return;
-  voice = v; for (const it of queue) it.audio = null; if (on) prefetch();   // sentences not started yet use the new voice
+  voice = v; for (const it of queue) it.audio = null; if (on || readingId) prefetch();   // sentences not started yet use the new voice
+  pushSnapshot();
 }
 let paused = false, micOff = false;                          // mic off: the app sends silence, replies are still read aloud
 function pause(v) {
-  paused = v; if (!on) return;
+  paused = v; if (!on) { pushSnapshot(); return; }
   if (v) hush();
-  newSegmenter(); lastActivity = Date.now(); pushState();      // forget the half-heard sentence
+  newSegmenter(); lastActivity = Date.now(); pushState(); pushSnapshot();   // forget the half-heard sentence
 }
 function hush() {
   queue = []; abort.abort(); abort = new AbortController();
+  const wasReading = readingId !== null;
+  readingId = null;
   if (playing) { send({ t: 'stopPlay' }); playing.done(); }
+  if (wasReading) { scheduleCoolDown(); pushState(); pushSnapshot(); }
 }
 
 // ---------- one turn ----------
@@ -141,15 +238,31 @@ function t3Send(id, text) {
     p.stdin.end(text);
   });
 }
+let askedAgain = 0;
+function askAgain() {
+  const text = 'Tushunmadim, qayta ayting.';
+  console.error('tanib bo‘lmadi, yuborilmadi'); fail(text);
+  if (speaking || Date.now() - askedAgain < 20000) return;    // steady background noise must not make it repeat itself
+  askedAgain = Date.now(); say(text);
+}
 async function turn(f32, chat) {
   const mine = session; let text;
   transcribing++; pushState();
   try { text = await transcribe(f32); } catch (e) { fail(`Nutq matnga aylanmadi: ${e.message}`); return; }
   finally { transcribing--; pushState(); }
   if (mine !== session || !on) return;
+  if (text === null) return askAgain();
   if (text.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return;
   lastActivity = Date.now();
+  lastSaid = text; lastReply = ''; lastProblem = '';
   send({ t: 'user', text, chat: chat.title });
+  pushSnapshot();
+  if (hasFrontend()) {
+    const needsHint = !hinted.has(chat.id);
+    hinted.add(chat.id);
+    broadcast({ t: 'transcript', threadId: chat.id, text, hint: HINT, needsHint });
+    return;
+  }
   pending++; pushState();
   try {
     const since = new Date(Date.now() - 1000).toISOString();
@@ -161,7 +274,7 @@ async function turn(f32, chat) {
       for (const m of qReplies.all(chat.id, runId, since)) {
         if (spoken.has(m.id) || !m.text?.trim()) continue;
         spoken.add(m.id); if (chat.id !== openId) continue;                       // user moved on: that reply stays on screen in its own chat
-        send({ t: 'agent', text: m.text }); say(m.text);
+        lastReply = m.text; send({ t: 'agent', text: m.text }); pushSnapshot(); say(m.text);
       }
       if (DONE.has(status)) { if (status !== 'completed') fail(`Agent ishi tugamadi (${status})`); break; }
       if (/wait/.test(status) && !asked) { asked = true; if (chat.id === openId) say('Agent sizdan javob kutyapti, ekranga qarang.'); }
@@ -189,15 +302,29 @@ async function onFrame(frame) {
     if (!echoSafe) return;                                   // own voice would come back through the speaker
     recent.push([frame, p]); if (recent.length > 25) recent.shift();
     loud = recent.filter(([, q]) => q > 0.8).length;
-    if (loud >= 14) { hush(); lastPlayEnd = 0; const r = recent; recent = []; for (const [f, q] of r) segment(f, q); }  // ~450 ms of real speech interrupts
+    if (loud >= 14) { hush(); broadcast({ t: 'bargeIn' }); lastPlayEnd = 0; const r = recent; recent = []; for (const [f, q] of r) segment(f, q); }  // ~450 ms of real speech interrupts
     return;
   }
   recent = [];
   if (!echoSafe && Date.now() - lastPlayEnd < 400) return;
   segment(frame, p);
 }
-let rest = Buffer.alloc(0), chain = Promise.resolve();
+let rest = Buffer.alloc(0), chain = Promise.resolve(), lastLevelAt = 0, peakLevel = 0;
 function onAudio(buf) {
+  if (on && hasFrontend()) {
+    let peak = 0;
+    for (let i = 0; i + 1 < buf.length; i += 2) {
+      const v = Math.abs(buf.readInt16LE(i)) / 32768;
+      if (v > peak) peak = v;
+    }
+    peakLevel = Math.max(peak, peakLevel * 0.72);
+    const now = Date.now();
+    if (now - lastLevelAt >= 65) {
+      lastLevelAt = now;
+      broadcast({ t: 'level', v: Number(Math.min(1, peakLevel).toFixed(3)) });
+      peakLevel *= 0.5;
+    }
+  }
   rest = Buffer.concat([rest, buf]);
   while (rest.length >= 1024) {
     const f = new Float32Array(512); for (let i = 0; i < 512; i++) f[i] = rest.readInt16LE(i * 2) / 32768;
@@ -209,18 +336,89 @@ function onAudio(buf) {
 // ---------- session ----------
 async function start() {
   if (on) return;
-  if (!(await ensureStt()) && !hasWhisper) { fail('Nutqni tanish serveri ishlamayapti (localhost:8178)'); send({ t: 'ended', reason: 'stt' }); return; }
-  session++; on = true; warmUp(); warmUpStt(); lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState();
+  if (!(await ensureStt()) && !USE_WHISPER) { fail('Nutqni tanish serveri ishlamayapti (localhost:8178)'); send({ t: 'ended', reason: 'stt' }); return; }
+  cancelCoolDown(); hush();
+  session++; on = true; lastProblem = ''; lastSaid = ''; lastReply = ''; spokenByTurn.clear(); frontendThinking = false;
+  warmUp(); if (USE_WHISPER) warmUpStt(); lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState(); pushSnapshot();
 }
 function stop(reason) {
   if (!on) return;
-  on = false; session++; hush(); coolDown(); coolDownStt(); hearing = false; pushState(); send({ t: 'ended', reason });
+  on = false; session++; frontendThinking = false; spokenByTurn.clear(); hush(); coolDown(); coolDownStt(); hearing = false; pushState();
+  send({ t: 'ended', reason }); pushSnapshot();
 }
 setInterval(() => {
   refreshTarget();
-  if (hearing || pending || speaking) lastActivity = Date.now();
+  if (hearing || pending || frontendThinking || speaking) lastActivity = Date.now();
   if (on && Date.now() - lastActivity > IDLE_END_MS * (paused || micOff ? 10 : 1)) stop('idle');   // nothing can be overheard while off
 }, 700);
+
+// ---------- local WebSocket bridge for T3 Code Custom Frontend ----------
+function allowedOrigin(origin) {
+  if (!origin || origin === 'null') return true;
+  return /^(https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?|t3code:\/\/|app:\/\/|t3:\/\/|file:\/\/)/i.test(origin);
+}
+let httpServer = null, wss = null;
+function startBridge() {
+  if (!WS_PORT || WS_PORT <= 0) return;
+  httpServer = http.createServer((req, res) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigin(origin)) res.setHeader('Access-Control-Allow-Origin', origin);
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, clients: wsClients.size, active: on, state: prevState || 'idle' }));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  wss = new WebSocketServer({
+    server: httpServer,
+    verifyClient: ({ origin }) => allowedOrigin(origin),
+  });
+  wss.on('connection', ws => {
+    const wasConnected = wsClients.size > 0;
+    wsClients.add(ws);
+    if (!wasConnected) send({ t: 'frontend', connected: true });
+    ws.send(JSON.stringify(snapshot()));
+    ws.on('message', raw => {
+      let m; try { m = JSON.parse(String(raw)); } catch { return; }
+      if (m.t === 'target') {
+        frontendTarget = m.id ? { id: String(m.id), title: m.title ? String(m.title) : '' } : null;
+        refreshTarget();
+      } else if (m.t === 'cmd' && typeof m.action === 'string') {
+        if (m.action === 'interrupt') hush();
+        else if (m.action === 'setVoice' && typeof m.v === 'string') { setVoice(m.v); send({ t: 'cmd', action: 'setVoice', v: m.v }); }
+        else send({ t: 'cmd', action: m.action });
+      } else if (m.t === 'voice' && typeof m.v === 'string') {
+        setVoice(m.v); send({ t: 'cmd', action: 'setVoice', v: m.v });
+      } else if (m.t === 'speak' && typeof m.text === 'string') {
+        lastActivity = Date.now();
+        sayStreamChunk(m.turnId, m.text);
+      } else if (m.t === 'thinking') {
+        frontendThinking = !!m.v;
+        if (frontendThinking) lastActivity = Date.now();
+        pushState();
+      } else if (m.t === 'waiting') {
+        if (on && !paused) say(typeof m.text === 'string' && m.text.trim() ? m.text : 'Agent sizdan javob kutyapti, ekranga qarang.');
+      } else if (m.t === 'readAloud' && typeof m.id === 'string' && typeof m.text === 'string') {
+        readAloud(m.id, m.text);
+      } else if (m.t === 'stopReadAloud') {
+        hush();
+      } else if (m.t === 'hush') {
+        hush();
+      }
+    });
+    ws.on('close', () => {
+      wsClients.delete(ws);
+      if (wsClients.size === 0) {
+        frontendTarget = null; frontendThinking = false;
+        send({ t: 'frontend', connected: false });
+        refreshTarget(); pushState();
+      }
+    });
+  });
+  httpServer.on('error', e => console.error(`ws bridge (${WS_PORT}): ${e.message}`));
+  httpServer.listen(WS_PORT, '127.0.0.1');
+}
 
 readline.createInterface({ input: process.stdin }).on('line', line => {
   let m; try { m = JSON.parse(line); } catch { return; }
@@ -229,12 +427,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (m.t === 'stop') stop('user');
   else if (m.t === 'interrupt') hush();
   else if (m.t === 'pause') pause(!!m.v);
-  else if (m.t === 'mic') { micOff = !m.v; lastActivity = Date.now(); }
+  else if (m.t === 'mic') { micOff = !m.v; lastActivity = Date.now(); pushSnapshot(); }
   else if (m.t === 'played') { if (playing?.id === m.id) playing.done(); }
-  else if (m.t === 'echoSafe') echoSafe = m.v;
+  else if (m.t === 'echoSafe') { echoSafe = m.v; pushSnapshot(); }
   else if (m.t === 'voice') setVoice(m.v);
+  else if (m.t === 'ui') {
+    ui = {
+      active: !!m.active,
+      micOff: !!m.micOff,
+      paused: !!m.paused,
+      airpods: !!m.airpods,
+      needsMicSettings: !!m.needsMicSettings,
+      swiftProblem: typeof m.problem === 'string' ? m.problem : '',
+    };
+    pushSnapshot();
+  }
 }).on('close', () => process.exit(0));
-process.on('exit', () => { coolDown(); coolDownStt(); });
+process.on('exit', () => { try { wss?.close(); httpServer?.close(); } catch {} coolDown(); coolDownStt(); });
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.on('SIGTERM', () => process.exit(0));
-refreshTarget(); send({ t: 'ready' });
+isReady = true; startBridge(); refreshTarget(); send({ t: 'ready' }); pushSnapshot();
