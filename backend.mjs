@@ -19,7 +19,7 @@ const USE_WHISPER = process.env.T3V_STT === 'whisper' && hasWhisper;
 const WS_PORT = Number(process.env.T3V_WS_PORT ?? 8179);
 const FIXED_THREAD = process.env.T3V_THREAD;                 // tests only: thread id, or a file holding it, instead of the open chat
 const IDLE_END_MS = Number(process.env.T3V_IDLE_MS || 180000); // close the mic if nobody talks
-const MAX_SPOKEN = 700;                                      // characters read aloud per agent message in live voice chat
+const MAX_SPOKEN = 3000;                                     // characters read aloud per agent message in live voice chat
 const MAX_READ_ALOUD = 8000;                                 // characters read aloud when user clicks Read Aloud on a response
 const HINT = "\n\n[Ovozli suhbat: javobing ovozlanib o'qiladi. Qisqa, sodda o'zbekcha (lotin) javob ber; jadval, kod va fayl yo'llarini o'qima, kerak bo'lsa \"ekranda yozdim\" de. Matn nutqdan tanilgan, xato so'zlar bo'lishi mumkin: inglizcha texnik atamalar ko'pincha o'zbekcha so'zga o'xshab yoziladi (masalan \"sammit kush\" = commit push), ma'nosiga qarab tikla; amal xavfli yoki noaniq bo'lsa, qayta so'ra.]";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 't3voice-'));
