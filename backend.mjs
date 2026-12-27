@@ -125,8 +125,61 @@ async function ensureStt() {
 
 // ---------- speaking: one queue shared by all replies ----------
 let voice = VOICES.includes(process.env.T3V_VOICE) ? process.env.T3V_VOICE : 'm1';
-let queue = [], speaking = false, playSeq = 0, playing = null, abort = new AbortController();
+let queue = [], speaking = false, playSeq = 0, playing = null, playMeter = null, abort = new AbortController();
 let readingId = null, coolDownTimer = null;
+
+function wavEnvelope(file, stepMs = 40) {
+  try {
+    const buf = fs.readFileSync(file);
+    if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF') return null;
+    const rate = buf.readUInt32LE(24) || 24000;
+    const channels = buf.readUInt16LE(22) || 1;
+    let off = 12;
+    while (off + 8 <= buf.length) {
+      const id = buf.toString('ascii', off, off + 4);
+      const size = buf.readUInt32LE(off + 4);
+      if (id === 'data') { off += 8; break; }
+      off += 8 + size + (size & 1);
+    }
+    const stride = Math.max(1, Math.floor((rate * stepMs) / 1000)) * channels * 2;
+    const raw = [];
+    for (let p = off; p < buf.length; p += stride) {
+      const end = Math.min(buf.length, p + stride);
+      let sum = 0, n = 0;
+      for (let i = p; i + 1 < end; i += 2) {
+        const s = buf.readInt16LE(i) / 32768;
+        sum += s * s; n++;
+      }
+      raw.push(n ? Math.sqrt(sum / n) : 0);
+    }
+    const sorted = [...raw].sort((a, b) => a - b);
+    const ref = Math.max(0.05, sorted[Math.floor(sorted.length * 0.92)] || 0.12);
+    return raw.map(rms => {
+      if (rms < 0.005) return 0;
+      return Number(Math.min(1, Math.pow((rms - 0.005) / ref, 0.62)).toFixed(3));
+    });
+  } catch {
+    return null;
+  }
+}
+function stopPlayMeter() {
+  if (playMeter) { clearInterval(playMeter); playMeter = null; }
+  if (hasFrontend()) broadcast({ t: 'level', v: 0 });
+}
+function startPlayMeter(file) {
+  stopPlayMeter();
+  if (!hasFrontend()) return;
+  const env = wavEnvelope(file, 40);
+  if (!env?.length) return;
+  const startedAt = Date.now();
+  playMeter = setInterval(() => {
+    if (!playing || !hasFrontend()) { stopPlayMeter(); return; }
+    const idx = Math.floor((Date.now() - startedAt) / 40);
+    if (idx >= env.length) { stopPlayMeter(); return; }
+    broadcast({ t: 'level', v: env[idx] });
+  }, 40);
+  playMeter.unref();
+}
 const spokenByTurn = new Map();
 function cancelCoolDown() { if (coolDownTimer) { clearTimeout(coolDownTimer); coolDownTimer = null; } }
 function scheduleCoolDown() {
@@ -197,7 +250,13 @@ async function pump() {
       if (mine.signal.aborted) continue;
       queue.shift(); prefetch();
       const id = ++playSeq; pushState();
-      await new Promise(done => { playing = { id, done }; send({ t: 'play', id, file, text: it.text }); setTimeout(done, 60000).unref(); });
+      await new Promise(done => {
+        playing = { id, done };
+        startPlayMeter(file);
+        send({ t: 'play', id, file, text: it.text });
+        setTimeout(done, 60000).unref();
+      });
+      stopPlayMeter();
       playing = null; fs.rmSync(file, { force: true });
     } catch (e) {
       if (mine.signal.aborted) continue;
@@ -223,6 +282,7 @@ function hush() {
   queue = []; abort.abort(); abort = new AbortController();
   const wasReading = readingId !== null;
   readingId = null;
+  stopPlayMeter();
   if (playing) { send({ t: 'stopPlay' }); playing.done(); }
   if (wasReading) { scheduleCoolDown(); pushState(); pushSnapshot(); }
 }
@@ -309,20 +369,29 @@ async function onFrame(frame) {
   if (!echoSafe && Date.now() - lastPlayEnd < 400) return;
   segment(frame, p);
 }
-let rest = Buffer.alloc(0), chain = Promise.resolve(), lastLevelAt = 0, peakLevel = 0;
+let rest = Buffer.alloc(0), chain = Promise.resolve(), lastLevelAt = 0, smoothMicLevel = 0;
+let micFloor = 0.004, micCeil = 0.045;
 function onAudio(buf) {
-  if (on && hasFrontend()) {
-    let peak = 0;
+  if (on && hasFrontend() && !playing) {
+    let sum = 0, n = 0;
     for (let i = 0; i + 1 < buf.length; i += 2) {
-      const v = Math.abs(buf.readInt16LE(i)) / 32768;
-      if (v > peak) peak = v;
+      const s = buf.readInt16LE(i) / 32768;
+      sum += s * s; n++;
     }
-    peakLevel = Math.max(peak, peakLevel * 0.72);
+    const rms = n ? Math.sqrt(sum / n) : 0;
+    if (rms < micFloor * 1.4) micFloor = Math.max(0.001, Math.min(0.014, micFloor * 0.96 + rms * 0.04));
+    else if (!hearing && rms < 0.015) micFloor = Math.min(0.014, micFloor * 0.992 + rms * 0.008);
+    if (rms > micCeil) micCeil = Math.min(0.25, micCeil * 0.8 + rms * 0.2);
+    else micCeil = Math.max(0.032, micCeil * 0.996);
+    const gate = micFloor * 1.65 + 0.0015;
+    const norm = rms <= gate ? 0 : Math.min(1, (rms - gate) / Math.max(0.02, micCeil - gate));
+    const curved = norm <= 0 ? 0 : Math.pow(norm, 0.56);
+    smoothMicLevel = curved > smoothMicLevel ? curved : smoothMicLevel * 0.78 + curved * 0.22;
     const now = Date.now();
-    if (now - lastLevelAt >= 65) {
+    if (now - lastLevelAt >= 35) {
       lastLevelAt = now;
-      broadcast({ t: 'level', v: Number(Math.min(1, peakLevel).toFixed(3)) });
-      peakLevel *= 0.5;
+      broadcast({ t: 'level', v: Number(smoothMicLevel.toFixed(3)) });
+      smoothMicLevel *= 0.88;
     }
   }
   rest = Buffer.concat([rest, buf]);
