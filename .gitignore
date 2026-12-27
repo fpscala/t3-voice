@@ -7,3 +7,4 @@ __pycache__/
 stt-server/target/
 stt-server/tinyasr/
 stt-model/
+models/en_uz.tsv

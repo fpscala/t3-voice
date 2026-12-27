@@ -7,13 +7,19 @@ export function toSpeakable(md) {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, ' havola ')
-    .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
     .replace(/^\s*\d+[.)]\s+/gm, '')
     .replace(/^\s*\|.*\|\s*$/gm, '')          // markdown tables
-    .replace(/[*_~>]+/g, '')
+    .replace(/_/g, ' ')
+    .replace(/[*~>]+/g, '')
+    .replace(/\s+[—–]\s+/g, ', ')
+    .replace(/([.!?…])\s*\n\s*/g, '$1 ')
+    .replace(/([:;])\s*\n\s*/g, '. ')
     .replace(/\s*\n\s*/g, '. ')
+    .replace(/[:,;]\s*\./g, '.')
     .replace(/\.(\s*\.)+/g, '.')
+    .replace(/^[.,;:!?…\s]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -39,5 +45,7 @@ const TERMS = [
   [/(?<!\p{L})pul re[kq]v?uest/giu, 'pull request'],
   [/(?<!\p{L})merji(?= qil)/giu, 'merge'],
   [/(?<!\p{L})sho[ʻ'‘’]?r(?:tat|tkat)/giu, 'shortcut'],
+  [/(?<!\p{L})taypun(?=(?:da|ga|ni|dan)?(?!\p{L}))/giu, 'Typhon'],
+  [/(?<!\p{L})comput mode(?!\p{L})/giu, 'compact mode'],
 ];
 export const fixTerms = t => TERMS.reduce((s, [re, to]) => s.replace(re, to), t);
