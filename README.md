@@ -24,11 +24,11 @@ Mac ilovasi: T3 Code'da ochiq turgan chat bilan ovozda gaplashish.
 ## Tezkor suhbat va sinov
 
 - Swift → Node: NUL, 4 bayt big-endian hajm, PCM16LE. Eski JSON audio ham ishlaydi. Mute paytida PCM uzatilmaydi; boshlanib bo'lgan gap yakunlanadi.
-- VAD 350–800 ms oralig'ida moslashadi, 60 soniyada gapni bo'ladi. Har 1,28 soniya nutqdan keyin oxirgi 8 soniya tinyasr orqali taxminiy matnga aylanadi (`T3V_PREVIEW=0` o'chiradi). Bu inkremental dekoder emas. Faqat yakuniy matn T3'ga ketadi.
+- VAD 350–800 ms oralig'ida moslashadi, 60 soniyada gapni bo'ladi. Har 1,28 soniya nutqdan keyin oxirgi 8 soniya tinyasr orqali taxminiy matnga aylanadi (yangi tinyasr-stt serveri talab qilinadi, `T3V_PREVIEW=0` o'chiradi). Bu inkremental dekoder emas. Faqat yakuniy matn T3'ga ketadi.
 - SQLite javobi gapma-gap o'qiladi; murakkab Markdown oxirigacha kutiladi. WebSocket `speak` avvalgidek yangi bo'lakni qabul qiladi. T3 kuzatuvi 5 daqiqada tugaydi, masofadagi topshiriq bekor qilinmaydi.
 - `T3V_METRICS=1` VAD oxiri, STT, T3 birinchi javobi va TTS vaqtlarini ms da yozadi. Gapiring o'rnatilmasa Edge TTS matnni tashqi xizmatga yuboradi.
 - `T3V_STT=whisper` MLX'ni yoqadi. `stt-dictionary.txt` ga har qatorga bittadan atama yozing; bu majburiy almashtirish emas. macOS xotira bosimida tinyasr ishlatiladi va kutayotgan modellar bo'shatiladi.
-- `node --test voice.test.mjs` — modelsiz. `node voice-smoke.mjs sample.wav` — lokal Whisper va Gapiring, sun'iy T3 bazasi, kamida 2 soniya uzluksiz nutq.
+- `node --test voice.test.mjs` — modelsiz. `node voice-smoke.mjs sample.wav` — lokal Whisper va Gapiring, sun'iy T3 bazasi, kamida 2 soniya uzluksiz nutq. `T3V_TEST_WAV=sample.wav node --test capture.test.mjs` — tez mute va xabarlar ketma-ketligi.
 - MLX taqqoslash (16 kHz mono PCM16 WAV; har model alohida jarayonda, uchta qizigan sinov medianasi):
 
 ```sh

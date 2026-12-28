@@ -334,7 +334,9 @@ final class Model: ObservableObject {
             case "ready": ready = true; problem = ""; tell(["t": "voice", "v": voice]); syncUi(); if CommandLine.arguments.contains("--start") { start() }
             case "state": state = m["s"] as? String ?? state; onUiChange?()
             case "target": chat = m["title"] as? String
-            case "partial": if active && !micOff && !paused { said = text }
+            case "partial":
+                if text.isEmpty { said = m["confirmed"] as? String ?? "" }
+                else if active && !micOff && !paused { said = text }
             case "user": said = text; reply = ""; problem = ""
             case "agent": reply = text
             case "play": audio.play(m["file"] as? String ?? "", id: m["id"] as? Int ?? 0)

@@ -1,4 +1,13 @@
 import test from 'node:test';
+test('streaming holds tables and recovers final prose after punctuation edits', async () => {
+  const { speechCursor, toSpeakable } = await import('./text.mjs');
+  const table = speechCursor(), edited = speechCursor();
+  assert.equal(table('| Holat. Keyingi |'), '');
+  assert.equal(toSpeakable(table('| Holat. Keyingi |\nTamom.',true)), 'Tamom.');
+  assert.equal(edited('Salom. Ke'), 'Salom. ');
+  assert.equal(edited('Salom! Keyin.'), '');
+  assert.equal(edited('Salom! Keyin.',true), 'Keyin.');
+});
 test('streamed reply speaks stable prose once, never an open code fence', async () => {
   const { speechCursor } = await import('./text.mjs');
   const take = speechCursor();

@@ -59,7 +59,7 @@ function refreshTarget() {
 }
 
 // ---------- state ----------
-let frontendUntil = 0;
+let frontendUntil = 0, interruptedFrontend = false, thinkingTurn = null;
 let lifetime = new AbortController(), starting = false, pressure = false;
 let lastRequest = 0, lastSpeech = 0, speechEpoch = 0;
 const metric = (stage, start) => {
@@ -331,7 +331,18 @@ function askAgain() {
   if (speaking || Date.now() - askedAgain < 20000) return;    // steady background noise must not make it repeat itself
   askedAgain = Date.now(); say(text);
 }
-async function turn(f32, chat) {
+// Serialize through T3 acceptance, not the entire time the agent is thinking.
+let submissions = Promise.resolve();
+function enqueueTurn(audio, target) {
+  const version = session;
+  submissions = submissions.then(async () => {
+    if (version !== session || !on) return;
+    const accepted = Promise.withResolvers();
+    turn(audio, target, accepted.resolve).catch(e => fail(e.message)).finally(accepted.resolve);
+    await accepted.promise;
+  });
+}
+async function turn(f32, chat, accepted) {
   const mine = session, signal = lifetime.signal, started = performance.now(); let text;
   transcribing++; pushState();
   try { text = await transcribe(f32, signal); } catch (e) { if (!signal.aborted) fail(`Nutq matnga aylanmadi: ${e.message}`); return; }
@@ -340,6 +351,7 @@ async function turn(f32, chat) {
   if (text === null) return askAgain();
   if (text.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return;
   lastActivity = Date.now();
+  interruptedFrontend = false;
   mutedTurns.delete("default"); spokenByTurn.delete("default");
   lastRequest = performance.now();
   lastSaid = text; lastReply = ''; lastProblem = '';
@@ -357,6 +369,7 @@ async function turn(f32, chat) {
     const since = new Date(Date.now() - 1000).toISOString();
     const { runId } = await t3Send(chat.id, hinted.has(chat.id) ? text : text + HINT, signal);
     hinted.add(chat.id);
+    accepted();
     const cursors = new Map();
     let asked = false, delay = 150, first = true;
     const deadline = Date.now() + 300000;
@@ -385,9 +398,14 @@ async function turn(f32, chat) {
 // ---------- microphone frames ----------
 const vad = await createVad();
 let chat = null, segment, recent = [], loud = 0;
-let previewJob, capture = 0;
+let previewJob, previewTarget, capture = 0;
 function endPreview() {
   previewJob?.abort(); previewJob = null;
+  if (previewTarget) {
+    send({ t:'partial', text:'', confirmed:lastSaid });
+    broadcast({ t:'partial', threadId:previewTarget, text:'' });
+    previewTarget = null;
+  }
 }
 async function preview(audio) {
   if (!previewReady || micOff || paused || previewJob || !hearing || !chat || chat.id !== openId) return;
@@ -395,20 +413,22 @@ async function preview(audio) {
   try {
     const text = await transcribe(audio, job.signal, true);
     if (!job.signal.aborted && text && chat?.id === openId) {
+      previewTarget = chat.id;
       send({ t:'partial', text });
       broadcast({ t:'partial', threadId:chat.id, text });
     }
   } catch { /* previews are optional; only a final can initiate a turn */ }
   finally { if (previewJob === job) previewJob = null; }
 }
-function newSegmenter() {
-  capture++; endPreview(); pcm.reset();
+function newSegmenter(resetInput = true) {
+  if (resetInput) { capture++; pcm.reset(); }
+  endPreview();
   hearing = false; recent = []; loud = 0;
   segment = createSegmenter({
     silenceMs: 800, adaptive: true,
     onPartial: process.env.T3V_PREVIEW === '0' ? null : preview,
     onStart: () => { hearing = true; chat = refreshTarget(); pushState(); },
-    onEnd: a => { endPreview(); metric('vadTail', lastSpeech); hearing = false; if (a && chat) turn(a, chat); else if (a) fail('T3’da ochiq chat topilmadi'); pushState(); },
+    onEnd: a => { endPreview(); metric('vadTail', lastSpeech); hearing = false; if (a && chat) enqueueTurn(a, chat); else if (a) fail('T3’da ochiq chat topilmadi'); pushState(); },
   });
 }
 async function onFrame(frame, version) {
@@ -476,7 +496,8 @@ async function start() {
   starting = false;
   lifetime = new AbortController();
   cancelCoolDown(); hush();
-  mutedTurns.clear(); lastRequest = 0;
+  submissions = Promise.resolve();
+  mutedTurns.clear(); lastRequest = 0; interruptedFrontend = false; thinkingTurn = null;
   session++; on = true; lastProblem = ''; lastSaid = ''; lastReply = ''; spokenByTurn.clear(); frontendThinking = false;
   if (!pressure) warmUp();
   lastActivity = Date.now(); vad.reset(); newSegmenter(); refreshTarget(); pushState(); pushSnapshot();
@@ -539,9 +560,17 @@ function startBridge() {
       } else if (m.t === 'speak' && typeof m.text === 'string') {
         lastActivity = Date.now();
         if (lastRequest) { metric('t3', lastRequest); lastRequest = 0; }
+        if (interruptedFrontend) {
+          if (m.turnId && mutedTurns.size < 24) mutedTurns.add(String(m.turnId));
+          return;
+        }
         if (!mutedTurns.has(String(m.turnId || 'default'))) sayStreamChunk(m.turnId, m.text);
       } else if (m.t === 'thinking') {
-        if (m.v && !frontendThinking) frontendUntil = Date.now() + 300000;
+        if (m.v && !frontendThinking) {
+          frontendUntil = Date.now() + 300000;
+          thinkingTurn = typeof m.turnId === 'string' ? m.turnId : null;
+          interruptedFrontend = false;
+        }
         frontendThinking = !!m.v;
         if (frontendThinking) lastActivity = Date.now();
         pushState();
@@ -571,6 +600,10 @@ function startBridge() {
 const mutedTurns = new Set();
 function interrupt() {
   speechEpoch++;
+  if (frontendThinking) {
+    if (thinkingTurn) mutedTurns.add(thinkingTurn);
+    else interruptedFrontend = true;
+  }
   for (const key of spokenByTurn.keys()) mutedTurns.add(key);
   while (mutedTurns.size > 24) mutedTurns.delete(mutedTurns.values().next().value);
   hush();
@@ -587,12 +620,15 @@ process.stdin.on('data', decodeInput(line => {
     if (on && micOff) {
       broadcast({ t:'level', v:0 });
       endPreview();
-      const current = segment;
+      // Reset the partial PCM synchronously. Queue the VAD boundary between
+      // old and new frames without invalidating post-unmute input.
+      pcm.reset();
+      const version = capture;
       chain = chain.then(() => {
-        if (current !== segment || !on) return;
+        if (version !== capture || !on) return;
         const silent = new Float32Array(512);
         for (let i = 0; hearing && i < 25; i++) segment(silent, 0);
-        newSegmenter(); vad.reset();
+        newSegmenter(false); vad.reset();
       });
     }
     lastActivity = Date.now(); pushSnapshot();

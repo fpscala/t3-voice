@@ -5,11 +5,18 @@ export function speechCursor() {
   let committed = '', done = false;
   return (raw, final = false) => {
     if (done) return '';
-    if (!raw.startsWith(committed)) { done = true; return ''; }
+    if (!raw.startsWith(committed)) {
+      if (!final) return '';
+      const boundaries = [...raw.matchAll(/[.!?…]["'”’)]*\s+/gu)];
+      const count = committed.match(/[.!?…]["'”’)]*\s+/gu)?.length ?? 0;
+      const last = boundaries[count - 1];
+      if (!last) { done = true; return ''; }
+      committed = raw.slice(0, last.index + last[0].length);
+    }
     const tail = raw.slice(committed.length);
     let end = 0;
-    for (const match of tail.matchAll(/[.!?…]["'”’)]*\s+|[`\[]/gu)) {
-      if (match[0] === '`' || match[0] === '[') break; // wait for final Markdown
+    for (const match of tail.matchAll(/[.!?…]["'”’)]*\s+|[`\[|]/gu)) {
+      if (match[0] === '`' || match[0] === '[' || match[0] === '|') break; // wait for final Markdown
       end = match.index + match[0].length;
     }
     done = final;

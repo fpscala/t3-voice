@@ -35,7 +35,7 @@ const p = spawn(process.execPath,['--import','data:text/javascript,'+encodeURICo
 });
 const tx = (t, extra={}) => p.stdin.write(JSON.stringify({t,...extra})+'\n');
 const timer = setTimeout(()=>p.kill(),30000);
-let started = false, partial = false, users = 0;
+let started = false, partial = false, cleared = false, users = 0;
 const spoken = [], metrics = new Set();
 try {
   for await (const line of createInterface({input:p.stdout})) {
@@ -51,7 +51,8 @@ try {
         p.stdin.write(Buffer.concat([header,chunk]));
       }
     }
-    if (m.t === 'partial') partial = true;
+    if (m.t === 'partial' && m.text) partial = true;
+    if (m.t === 'partial' && !m.text && partial) cleared = true;
     if (m.t === 'user') { users++; assert.notEqual(m.text,'preview'); }
     if (m.t === 'metric') metrics.add(m.stage);
     if (m.t === 'play') {
@@ -65,6 +66,7 @@ try {
     if (m.t === 'ended') break;
   }
   assert.equal(partial,true);
+  assert.equal(cleared,true);
   assert.equal(users,1);
   assert.deepEqual(spoken,['Salom.','Ikkinchi gap.']);
   assert.deepEqual(metrics,new Set(['vadTail','stt','t3','tts']));
