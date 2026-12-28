@@ -372,7 +372,7 @@ fn handle(stream: &mut TcpStream, models: &Models, lang: &str, beam: usize, raw:
         return Ok((200, path, "models".into()));
     }
     if method == "GET" && (path == "/" || path == "/health") {
-        let b = format!("{{\"ok\":true,\"service\":\"tinyasr-stt\",\"lang\":\"{}\"}}", json_escape(lang));
+        let b = format!("{{\"ok\":true,\"service\":\"tinyasr-stt\",\"preview\":true,\"lang\":\"{}\"}}", json_escape(lang));
         respond(stream, 200, &b).map_err(|e| e.to_string())?;
         return Ok((200, path, "health".into()));
     }
@@ -398,5 +398,9 @@ fn handle(stream: &mut TcpStream, models: &Models, lang: &str, beam: usize, raw:
     let el = t0.elapsed().as_secs_f32();
     let json = format!("{{\"text\":\"{}\"}}", json_escape(&text));
     respond(stream, 200, &json).map_err(|e| e.to_string())?;
-    Ok((200, path, format!("{dur:.2}s audio -> {el:.3}s ({:.1}x) \"{}\"", dur / el.max(1e-6), text)))
+    let mut note = format!("{dur:.2}s audio -> {el:.3}s ({:.1}x)", dur / el.max(1e-6));
+    if std::env::var("T3V_LOG_TEXT").as_deref() == Ok("1") {
+        note.push_str(&format!(" {text:?}"));
+    }
+    Ok((200, path, note))
 }

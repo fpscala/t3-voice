@@ -7,4 +7,6 @@ __pycache__/
 stt-server/target/
 stt-server/tinyasr/
 stt-model/
+stt-model-q*/
+stt-dictionary.txt
 models/en_uz.tsv

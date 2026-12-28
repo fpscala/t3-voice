@@ -226,19 +226,29 @@ final class Model: ObservableObject {
     private var muteObserver: NSObjectProtocol?
     private var headsetReady = false                    // the system reports AirPods mute presses to us
     private let audio = Audio()
+    private let memory = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
     private var proc: Process?
     private var pipeIn: FileHandle?
     private let writeQueue = DispatchQueue(label: "backend.stdin")
     private var buffer = Data()
 
     init() {
+        memory.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.tell(["t": "pressure", "v": !self.memory.data.contains(.normal)])
+        }
+        memory.resume()
         audio.onChunk = { [weak self] d, peak in
             guard let self else { return }
-            var d = d, peak = peak
+            var d = d
             self.muteLock.lock(); let silent = self.silent; self.muteLock.unlock()
             if self.feed != nil { let n = min(d.count, self.feed!.count); d = Data(self.feed!.prefix(n)) + Data(count: d.count - n); self.feed!.removeFirst(n) }
-            if silent { d = Data(count: d.count); peak = 0 }
-            self.tell(["t": "audio", "d": d.base64EncodedString()])
+            if silent { return }
+            var length = UInt32(d.count).bigEndian
+            var packet = Data([0])
+            withUnsafeBytes(of: &length) { packet.append(contentsOf: $0) }
+            packet.append(d)
+            self.write(packet)
             DispatchQueue.main.async { self.level = max(peak, self.level * 0.8) }
         }
         audio.onPlayed = { [weak self] id in self?.tell(["t": "played", "id": id]) }
@@ -259,7 +269,7 @@ final class Model: ObservableObject {
         p.environment = env.merging(["PATH": (info["T3VPath"] as? String ?? "") + ":/opt/homebrew/bin:/usr/bin:/bin"]) { $1 }
         p.standardInput = i; p.standardOutput = o; p.standardError = er
         o.fileHandleForReading.readabilityHandler = { [weak self] h in let d = h.availableData; if d.isEmpty { h.readabilityHandler = nil } else { DispatchQueue.main.async { self?.receive(d) } } }
-        er.fileHandleForReading.readabilityHandler = { h in let d = h.availableData; if d.isEmpty { h.readabilityHandler = nil } else { note("backend: " + String(decoding: d, as: UTF8.self)) } }
+        er.fileHandleForReading.readabilityHandler = { h in let d = h.availableData; if d.isEmpty { h.readabilityHandler = nil } else if env["T3V_LOG_TEXT"] == "1" { note("backend: " + String(decoding: d, as: UTF8.self)) } }
         p.terminationHandler = { [weak self] p in DispatchQueue.main.async {
             guard let self else { return }
             note("backend exited \(p.terminationStatus)")
@@ -272,7 +282,11 @@ final class Model: ObservableObject {
 
     private func tell(_ m: [String: Any]) {
         guard let d = try? JSONSerialization.data(withJSONObject: m) else { return }
-        writeQueue.async { [weak self] in try? self?.pipeIn?.write(contentsOf: d + Data([10])) }
+        write(d + Data([10]))
+    }
+
+    private func write(_ data: Data) {
+        writeQueue.async { [weak self] in try? self?.pipeIn?.write(contentsOf: data) }
     }
 
     func syncUi() {
@@ -312,12 +326,15 @@ final class Model: ObservableObject {
         while let nl = buffer.firstIndex(of: 10) {
             let line = Data(buffer[buffer.startIndex..<nl]); buffer = Data(buffer[(nl + 1)...])
             guard let m = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let t = m["t"] as? String else { continue }
-            if t != "target" || !active { note(String(decoding: line, as: UTF8.self)) }
+            if ProcessInfo.processInfo.environment["T3V_LOG_TEXT"] == "1" || t == "metric" {
+                note(String(decoding: line, as: UTF8.self))
+            }
             let text = m["text"] as? String ?? ""
             switch t {
             case "ready": ready = true; problem = ""; tell(["t": "voice", "v": voice]); syncUi(); if CommandLine.arguments.contains("--start") { start() }
             case "state": state = m["s"] as? String ?? state; onUiChange?()
             case "target": chat = m["title"] as? String
+            case "partial": if active && !micOff && !paused { said = text }
             case "user": said = text; reply = ""; problem = ""
             case "agent": reply = text
             case "play": audio.play(m["file"] as? String ?? "", id: m["id"] as? Int ?? 0)
@@ -338,7 +355,7 @@ final class Model: ObservableObject {
     func toggle() { active ? stop() : start() }
     private func gate() { muteLock.lock(); silent = paused || micOff; muteLock.unlock() }
     private func setPaused(_ v: Bool) { paused = v; gate(); tell(["t": "pause", "v": v]); syncUi() }
-    private func setMicOff(_ v: Bool) { micOff = v; gate(); tell(["t": "mic", "v": !v]); syncUi() }   // a sentence said before this is still sent
+    private func setMicOff(_ v: Bool) { micOff = v; if v { level = 0 }; gate(); tell(["t": "mic", "v": !v]); syncUi() }   // a sentence said before this is still sent
     func toggleMic() {
         guard active else { start(); return }
         let v = !micOff
