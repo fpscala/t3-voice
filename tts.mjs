@@ -33,7 +33,8 @@ export function warmUp() {
 export function coolDown() { proc?.kill(); proc = null; }        // frees the model's memory between conversations
 
 /** Returns the path of the audio file. */
-export async function speak(text, { voice, dir, signal }) {
+export async function speak(text, { voice, dir, signal, timeoutMs = 45000 }) {
+  signal?.throwIfAborted();
   const id = ++seq;
   if (!isLocal) {
     const { audio } = await synthesize(text, { voice: EDGE[voice], signal });
@@ -41,8 +42,24 @@ export async function speak(text, { voice, dir, signal }) {
   }
   warmUp(); const p = proc, file = path.join(dir, `${id}.wav`);
   return new Promise((resolve, reject) => {
-    jobs.set(id, { p, file, resolve, reject });
-    signal?.addEventListener('abort', () => { if (jobs.delete(id)) { p.stdin.write(JSON.stringify({ cancel: id }) + '\n'); reject(new Error('aborted')); } }, { once: true });
+    const cancel = () => {
+      if (!jobs.delete(id)) return;
+      p.stdin.write(JSON.stringify({ cancel: id }) + '\n');
+      finish(reject)(new Error('aborted'));
+    };
+    const timer = setTimeout(() => {
+      if (!jobs.delete(id)) return;
+      if (proc === p) proc = null;
+      p.kill('SIGKILL'); // a wedged worker cannot process its cancel queue
+      finish(reject)(new Error('tts.py javob bermadi'));
+    }, timeoutMs);
+    const finish = fn => value => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      fn(value);
+    };
+    jobs.set(id, { p, file, resolve: finish(resolve), reject: finish(reject) });
+    signal?.addEventListener('abort', cancel, { once: true });
     p.stdin.write(JSON.stringify({ id, text, voice, file }) + '\n');
   });
 }

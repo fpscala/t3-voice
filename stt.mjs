@@ -5,7 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 const HERE = import.meta.dirname, PYTHON = path.join(HERE, '.venv/bin/python');
-export const hasWhisper = fs.existsSync(PYTHON) && fs.existsSync(path.join(HERE, 'stt-model/weights.safetensors'));
+export const hasWhisper = fs.existsSync(PYTHON) && fs.existsSync(path.resolve(HERE, process.env.T3V_MODEL || 'stt-model', 'weights.safetensors'));
 
 export const UNCLEAR = 'takroriy matn';                     // the error stt.py gives when the sound is not speech it can make out
 let proc = null, ready = null, seq = 0;
@@ -40,7 +40,11 @@ export async function whisper(pcm, { loadMs = 6000, timeoutMs = 15000 } = {}) {
   clearTimeout(timer);
   if (!up) throw new Error('model hali yuklanmadi');
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => { if (jobs.delete(id)) reject(new Error('stt.py javob bermadi')); }, timeoutMs);
+    const t = setTimeout(() => { if (jobs.delete(id)) {
+      if (proc === p) proc = null;
+      p.kill('SIGKILL');
+      reject(new Error('stt.py javob bermadi'));
+    } }, timeoutMs);
     const end = f => v => { clearTimeout(t); f(v); };
     jobs.set(id, { p, resolve: end(resolve), reject: end(reject) });
     p.stdin.write(JSON.stringify({ id, pcm: pcm.toString('base64') }) + '\n');

@@ -1,5 +1,32 @@
 // Turn an agent reply (markdown) into text that is pleasant to hear, then split into sentences.
 
+// Each SQLite row is a cumulative Markdown snapshot, not a delta.
+export function speechCursor() {
+  let committed = '', done = false;
+  return (raw, final = false) => {
+    if (done) return '';
+    if (!raw.startsWith(committed)) {
+      if (!final) return '';
+      const boundaries = [...raw.matchAll(/[.!?…]["'”’)]*\s+/gu)];
+      const count = committed.match(/[.!?…]["'”’)]*\s+/gu)?.length ?? 0;
+      const last = boundaries[count - 1];
+      if (!last) { done = true; return ''; }
+      committed = raw.slice(0, last.index + last[0].length);
+    }
+    const tail = raw.slice(committed.length);
+    let end = 0;
+    for (const match of tail.matchAll(/[.!?…]["'”’)]*\s+|[`\[|]/gu)) {
+      if (match[0] === '`' || match[0] === '[' || match[0] === '|') break; // wait for final Markdown
+      end = match.index + match[0].length;
+    }
+    done = final;
+    const delta = final ? tail.replace(/```[\s\S]*?(?:```|$)/g, block =>
+      block.length >= 6 && block.endsWith('```') ? block : '') : tail.slice(0,end);
+    committed += delta;
+    return delta;
+  };
+}
+
 export function toSpeakable(md) {
   return md
     .replace(/```[\s\S]*?```/g, ' (kod bloki ekranda). ')
