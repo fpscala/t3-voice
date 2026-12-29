@@ -1,81 +1,81 @@
 # Curated developer, T3 Code, and ARYFMA terms for Uzbek TTS (first row wins over models/en_uz.tsv).
 # Format: term<TAB>Uzbek phonetic reading
-T3 Code	Ti-uch kod
-T3 Voice	Ti-uch voys
-T3	Ti-uch
-PR	pi-ar
-PRs	pi-arlar
-MR	em-ar
-MRs	em-arlar
-API	ey-pi-ay
-UI	yu-ay
-UX	yu-eks
-CLI	si-el-ay
-GUI	ji-yu-ay
-ID	ay-di
-IP	ay-pi
-OS	o-es
-AI	ey-ay
-LLM	el-el-em
+T3 Code	Ti uch kod
+T3 Voice	Ti uch voys
+T3	Ti uch
+PR	pi ar
+PRs	pi arlar
+MR	em ar
+MRs	em arlar
+API	ey pi ay
+UI	yu ay
+UX	yu eks
+CLI	si el ay
+GUI	ji yu ay
+ID	ay di
+IP	ay pi
+OS	o es
+AI	ey ay
+LLM	el el em
 RAM	ram
-SSD	es-es-di
-USB	yu-es-bi
-AWS	ey-dablyu-es
-GCP	ji-si-pi
-HFP	eych-ef-pi
-AOT	ey-o-ti
-E2E	i-tu-i
-e2e	i-tu-i
-B2B	bi-tu-bi
-B2C	bi-tu-si
-P2P	pi-tu-pi
-2FA	ikki-ef-ey
+SSD	es es di
+USB	yu es bi
+AWS	ey dablyu es
+GCP	ji si pi
+HFP	eych ef pi
+AOT	ey o ti
+E2E	i tu i
+e2e	i tu i
+B2B	bi tu bi
+B2C	bi tu si
+P2P	pi tu pi
+2FA	ikki ef ey
 K8s	kubernetis
-CI/CD	si-ay si-di
-CI	si-ay
-CD	si-di
-ETL	i-ti-el
-DB	di-bi
-QA	kyu-ey
+CI/CD	si ay si di
+CI	si ay
+CD	si di
+ETL	i ti el
+DB	di bi
+QA	kyu ey
 POS	pos
-OTP	o-ti-pi
-QR	kyu-ar
-SDK	es-di-key
-CPU	si-pi-yu
-GPU	ji-pi-yu
-TLS	ti-el-es
-SSL	es-es-el
-DNS	di-en-es
-CDN	si-di-en
+OTP	o ti pi
+QR	kyu ar
+SDK	es di key
+CPU	si pi yu
+GPU	ji pi yu
+TLS	ti el es
+SSL	es es el
+DNS	di en es
+CDN	si di en
 CORS	kors
 CRUD	krad
 REST	rest
-gRPC	ji-ar-pi-si
-HTML	eych-ti-em-el
-CSS	si-es-es
-ORM	o-ar-em
-PDF	pi-di-ef
-CSV	si-es-vi
-SVG	es-vi-ji
-PNG	pi-en-ji
+gRPC	ji ar pi si
+HTML	eych ti em el
+CSS	si es es
+ORM	o ar em
+PDF	pi di ef
+CSV	si es vi
+SVG	es vi ji
+PNG	pi en ji
 WAV	vav
-MP3	em-pi-uch
-S3	es-uch
-EC2	i-si-ikki
-V1	vi-bir
-v1	vi-bir
-V2	vi-ikki
-v2	vi-ikki
-V3	vi-uch
-v3	vi-uch
-fpscala	ef-pi-skala
-harpy-eagle	xarpi igl
+MP3	em pi uch
+S3	es uch
+EC2	i si ikki
+V1	vi bir
+v1	vi bir
+V2	vi ikki
+v2	vi ikki
+V3	vi uch
+v3	vi uch
+fpscala	ef pi skala
+harpy-eagle	harpi igl
 golden-eagle	golden igl
-harpy	xarpi
+harpy	harpi
 ARYFMA	Arifma
 aryfma	arifma
-CronJob	kron-job
-cronjob	kron-job
+CronJob	kron job
+cronjob	kron job
 Docker	Doker
 docker	doker
 Kubernetes	Kubernetis
@@ -93,7 +93,7 @@ GitHub	Gitxab
 github	gitxab
 GitLab	Gitlab
 gitlab	gitlab
-OpenAI	Open-ey-ay
+OpenAI	Open ey ay
 Anthropic	Antropik
 DeepSeek	Dipsik
 Qwen	Kven
@@ -123,7 +123,7 @@ deployment	diployment
 rebase	ribeys
 rebased	ribeys qilingan
 checkout	chekaut
-cherry-pick	cheri-pik
+cherry-pick	cheri pik
 squash	skvosh
 stash	stesh
 hotfix	xotfiks
@@ -142,16 +142,16 @@ React	Reakt
 Electron	Elektron
 Vite	Vit
 Tailwind	Teylvind
-SQLite	Es-kyu-layt
+SQLite	Es kyu layt
 Postgres	Postgres
 PostgreSQL	Postgres
-GraphQL	Graf-kyu-el
+GraphQL	Graf kyu el
 Whisper	Visper
-tinyasr	tayni-ey-es-ar
+tinyasr	tayni ey es ar
 Gapiring	Gapiring
 Typhon	Tayfon
-Harpy	Xarpi
-Harpy Eagle	Xarpi Igl
+Harpy	Harpi
+Harpy Eagle	Harpi Igl
 Atlas	Atlas
 Hermes	Xermes
 Metis	Metis
@@ -164,42 +164,42 @@ Gemini	Jeminay
 Antigravity	Antigraviti
 Nightly	Naytli
 nightly	naytli
-Custom Frontend	Kastom front-end
-custom frontend	kastom front-end
+Custom Frontend	Kastom front end
+custom frontend	kastom front end
 custom	kastom
 worktree	vorktri
 workspace	vorkspeys
 middleware	middlver
 webhook	vebxuk
-OAuth	O-aus
-JWT	Je-ve-te
+OAuth	O aus
+JWT	Je ve te
 JSON	Jeyson
 YAML	Yaml
-SSH	Es-es-eych
-HTTP	Eych-ti-ti-pi
-HTTPS	Eych-ti-ti-pi-es
-URL	Yu-ar-el
-UUID	Yu-yu-ay-di
-SQL	Es-kyu-el
-STT	Es-ti-ti
-TTS	Ti-ti-es
-VAD	Vi-ey-di
-MCP	Em-si-pi
-NPM	En-pi-em
-PNPM	Pi-en-pi-em
-SBT	Es-bi-ti
-JVM	Je-vi-em
+SSH	Es es eych
+HTTP	Eych ti ti pi
+HTTPS	Eych ti ti pi es
+URL	Yu ar el
+UUID	Yu yu ay di
+SQL	Es kyu el
+STT	Es ti ti
+TTS	Ti ti es
+VAD	Vi ey di
+MCP	Em si pi
+NPM	En pi em
+PNPM	Pi en pi em
+SBT	Es bi ti
+JVM	Je vi em
 Rust	Rast
 Swift	Svift
 Python	Payton
 Scala	Skala
-Node.js	Nod-jey-es
+Node.js	Nod jey es
 Node	Nod
 Linux	Linuks
 Windows	Vindovs
 MacBook	Makbuk
 iPhone	Ayfon
-iOS	Ay-o-es
+iOS	Ay o es
 Android	Androyd
 AirPods	Eyrpods
 Option	Opshn
@@ -366,3 +366,18 @@ timeout	taymaut
 update	apdeyt
 review	revyu
 file	fayl
+SMB	es em bi
+SMS	es em es
+Eskiz	Eskiz
+Production	Prodakshn
+Staging	Steyjing
+prod	prod
+Prod	Prod
+diagnosing	dayagnozing
+diagnose	dayagnoz
+bugs	bagz
+bug	bag
+skill	skil
+skills	skillar
+backend	bekend
+frontend	frontend
